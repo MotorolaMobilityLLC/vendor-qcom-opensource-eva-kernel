@@ -43,7 +43,7 @@
 #include "msm_cvp_events.h"
 #include "cvp_comm_def.h"
 #include "cvp_presil.h"
-#include "cvp_kaanapali_hal.h"
+#include "target/cvp_kaanapali_hal.h"
 
 // ysi - added for debug
 #include <linux/clk/qcom.h>
@@ -1915,8 +1915,10 @@ sfr_init:
 	if (dev->sw_dbg_buf.align_virtual_addr) {
 		memset((void *)dev->sw_dbg_buf.align_virtual_addr,
 				0, ALIGNED_SW_DBG_BUF_SIZE);
-		if (core)
+		if (core) {
 			core->kmd_dbg.kmd_sess_cnt = 0;
+			core->kmd_dbg.kmd_queue_dump_cnt = 0;
+		}
 	} else {
 		rc = __smem_alloc(dev, mem_addr, ALIGNED_SW_DBG_BUF_SIZE, 1,
 				SMEM_UNCACHED, O_RDWR);
@@ -1933,6 +1935,7 @@ sfr_init:
 				core->kmd_dbg.kmd_buf_offset = 0;
 				core->kmd_dbg.kmd_buf_cnt = 0;
 				core->kmd_dbg.kmd_sess_cnt = 0;
+				core->kmd_dbg.kmd_queue_dump_cnt = 0;
 			}
 		}
 	}
@@ -2842,8 +2845,11 @@ static int cvp_add_hfi_crc(struct eva_kmd_hfi_packet *in_pkt)
 		dprintk(CVP_ERR, "%s: invalid in_pkt\n", __func__);
 		return -1;
 	}
-
+#ifdef CONFIG_SUN_HFI
 	if (msm_cvp_fw_debug & HFI_DEBUG_MSG_CRC_EN) {
+#else
+	if (msm_cvp_fw_debug & HFI_DEBUG_CFG_BUF_CRC_EN) {
+#endif
 		struct cvp_hfi_cmd_session_hdr *cmd_hdr = (struct cvp_hfi_cmd_session_hdr *)in_pkt;
 
 		pbuf                                    = (unsigned int *)in_pkt;
