@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023-2025, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/dma-direction.h>
@@ -83,7 +83,8 @@ static bool msm_cvp_check_for_inst_overload(struct msm_cvp_core *core, u32 *inst
 
 	if (*instance_count >= core->resources.max_inst_count) {
 		overload = true;
-		dprintk(CVP_WARN, "Reached %d generic CV session limit\n", MAX_CV_INSTANCES);
+		dprintk(CVP_WARN, "Reached %d generic CV session limit\n",
+				core->resources.max_supported_inst_count);
 	} else if (secure_instance_count >= core->resources.max_secure_inst_count) {
 		overload = true;
 		dprintk(CVP_WARN, "Reached %d secure CV session limit\n",
@@ -173,7 +174,7 @@ struct msm_cvp_inst *msm_cvp_open(int session_type, struct task_struct *task)
 		goto err_invalid_core;
 	}
 
-	core->resources.max_inst_count = MAX_SUPPORTED_INSTANCES;
+	core->resources.max_inst_count = core->resources.max_supported_inst_count;
 	if (msm_cvp_check_for_inst_overload(core, &instance_count)) {
 		dprintk(CVP_ERR, "Instance num reached Max, rejecting session");
 		mutex_lock(&core->lock);
@@ -186,8 +187,8 @@ struct msm_cvp_inst *msm_cvp_open(int session_type, struct task_struct *task)
 
 	inst = kzalloc(sizeof(*inst), GFP_KERNEL);
 	if (!inst) {
-		dprintk(CVP_ERR, "Failed to allocate memory\n");
 		rc = -ENOMEM;
+		dprintk(CVP_ERR, "Failed to allocate memory %d\n", rc);
 		goto err_invalid_core;
 	}
 
@@ -198,6 +199,7 @@ struct msm_cvp_inst *msm_cvp_open(int session_type, struct task_struct *task)
 	spin_lock_init(&inst->event_handler.lock);
 
 	INIT_MSM_CVP_LIST(&inst->persistbufs);
+	INIT_MSM_CVP_LIST(&inst->persist_list);
 	INIT_DMAMAP_CACHE(&inst->dma_cache);
 	INIT_MSM_CVP_LIST(&inst->cvpwnccbufs);
 	INIT_MSM_CVP_LIST(&inst->frames);
@@ -292,7 +294,7 @@ static int msm_cvp_cleanup_instance(struct msm_cvp_inst *inst)
 	int rc, max_retries;
 	struct msm_cvp_frame *frame;
 	struct cvp_session_queue *sq, *sqf;
-	struct cvp_hfi_ops *ops_tbl;
+	struct iris_hfi_device *device;
 	struct msm_cvp_inst *tmp;
 
 	if (!inst) {
@@ -347,8 +349,9 @@ exit:
 			"Failed to release persist buffers\n");
 
 	inst->pm_qos_latency = PM_QOS_RESUME_LATENCY_DEFAULT_VALUE;
-	ops_tbl = inst->core->dev_ops;
-	call_hfi_op(ops_tbl, pm_qos_update, ops_tbl->hfi_device_data);
+
+	device = inst->core->dev_ops->hfi_device_data;
+	call_iris_op(device, pm_qos_update, device);
 
 	return 0;
 err_timeout:
@@ -382,6 +385,7 @@ int msm_cvp_destroy(struct msm_cvp_inst *inst)
 	mutex_unlock(&core->lock);
 
 	DEINIT_MSM_CVP_LIST(&inst->persistbufs);
+	DEINIT_MSM_CVP_LIST(&inst->persist_list);
 	DEINIT_DMAMAP_CACHE(&inst->dma_cache);
 	DEINIT_MSM_CVP_LIST(&inst->cvpwnccbufs);
 	DEINIT_MSM_CVP_LIST(&inst->frames);

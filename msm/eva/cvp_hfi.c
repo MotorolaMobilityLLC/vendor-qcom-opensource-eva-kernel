@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.​
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <asm/memory.h>
@@ -313,6 +313,14 @@ static int __dsp_shutdown(struct iris_hfi_device *device)
 	return rc;
 }
 
+int __dev_pm_genpd_set_hwmode(struct device *dev, bool enable)
+{
+#if (KERNEL_VERSION(6, 12, 0) <= LINUX_VERSION_CODE)
+	return dev_pm_genpd_set_hwmode(dev, enable);
+#else
+	return -EINVAL;
+#endif
+}
 /* Function to switch core GDSC bw SW control and HW control.
  * Make sure controller GDSC and controller clock are ON before
  * calling this function.
@@ -329,7 +337,7 @@ int switch_core_gdsc_mode(struct iris_hfi_device *device, enum core_gdsc_dest de
 		if (pd_info->has_hw_power_collapse) {
 			dprintk(CVP_CORE, "Moving core GDSC to %s\n",
 						dest?"HW control":"SW control");
-			rc = dev_pm_genpd_set_hwmode(pd_info->pd_device, (bool)dest);
+			rc = __dev_pm_genpd_set_hwmode(pd_info->pd_device, (bool)dest);
 			if (rc) {
 				dprintk(CVP_ERR, "Failed to move core GDSC to %s\n",
 						dest?"HW control":"SW control");
@@ -776,6 +784,49 @@ void __write_register(struct iris_hfi_device *device,
 	wmb();
 }
 
+
+int __read_tcsr_register(struct iris_hfi_device *device, u32 reg)
+{
+	int rc = 0;
+	u8 *base_addr;
+
+	if (!device) {
+		dprintk(CVP_ERR, "Invalid params: %pK\n", device);
+		return -EINVAL;
+	}
+
+	__strict_check(device);
+
+	if (!device->power_enabled) {
+		dprintk(CVP_WARN,
+			"%s HFI Read register failed : Power is OFF\n",
+			__func__);
+		msm_cvp_res_handle_fatal_hw_error(device->res, true);
+		return -EINVAL;
+	}
+
+	base_addr = device->cvp_hal_data->tcsr_reg_base;
+
+	if (!base_addr) {
+		dprintk(CVP_WARN,
+			"%s: TCSR Registers not mapped\n",
+			__func__);
+		return -EINVAL;
+	}
+
+	rc = readl_relaxed(base_addr + reg);
+	/*
+	 * Memory barrier to make sure value is read correctly from the
+	 * register.
+	 */
+	rmb();
+	dprintk(CVP_REG,
+		"TCSR Base addr: %pK, read from: %#x, value: %#x...\n",
+		base_addr, reg, rc);
+
+	return rc;
+}
+
 int __read_gcc_register(struct iris_hfi_device *device, u32 reg)
 {
 	int rc = 0;
@@ -1187,13 +1238,17 @@ static int iris_hfi_suspend(void *dev)
 	}
 
 	dprintk(CVP_CORE, "Suspending Iris\n");
-	mutex_lock(&device->lock);
-	rc = __power_collapse(device, true);
-	if (rc) {
-		dprintk(CVP_WARN, "%s: Iris is busy\n", __func__);
-		rc = -EBUSY;
+	if (mutex_trylock(&device->lock)) {
+		rc = __power_collapse(device, true);
+		if (rc) {
+			dprintk(CVP_WARN, "%s: Iris is busy\n", __func__);
+			rc = -EBUSY;
+		}
+		mutex_unlock(&device->lock);
+	} else {
+		dprintk(CVP_ERR, "%s: Failed to acquire lock\n", __func__);
+		return -EBUSY;
 	}
-	mutex_unlock(&device->lock);
 
 	/* Cancel pending delayed works if any */
 	if (!rc)
@@ -1551,6 +1606,8 @@ static int __interface_dsp_queues_init(struct iris_hfi_device *dev)
 	dma_addr_t dma_handle;
 	dma_addr_t iova;
 	struct context_bank_info *cb;
+	int count = 0;
+	const int max_retries = 10;
 
 	q_size = ALIGN(QUEUE_SIZE, SZ_1M);
 	mem_data = &dev->dsp_iface_q_table.mem_data;
@@ -1560,9 +1617,21 @@ static int __interface_dsp_queues_init(struct iris_hfi_device *dev)
 		cvp_dsp_init_hfi_queue_hdr(dev);
 		return 0;
 	}
-	/* Allocate dsp queues from CDSP device memory */
-	kvaddr = dma_alloc_coherent(dev->res->mem_cdsp.dev, q_size,
+
+	while (count < max_retries) {
+		/* Allocate dsp queues from CDSP device memory */
+		kvaddr = dma_alloc_coherent(dev->res->mem_cdsp.dev, q_size,
 				&dma_handle, GFP_KERNEL);
+		if (IS_ERR_OR_NULL(kvaddr)) {
+			dprintk(CVP_ERR, "%s: failed dma allocation, retry %d\n",
+					__func__, count);
+			usleep_range(100000, 105000);
+			count++;
+		} else {
+			dprintk(CVP_INFO, "%s: DMA Allocation success\n", __func__);
+			break;
+		}
+	}
 	if (IS_ERR_OR_NULL(kvaddr)) {
 		dprintk(CVP_ERR, "%s: failed dma allocation\n", __func__);
 		goto fail_dma_alloc;
@@ -2109,7 +2178,7 @@ static int __sys_set_power_control(struct iris_hfi_device *device,
 	return 0;
 }
 
-static void cvp_pm_qos_update(struct iris_hfi_device *device, bool vote_on)
+void cvp_pm_qos_update(struct iris_hfi_device *device, bool vote_on)
 {
 	u32 latency;
 	int i, err = 0;
@@ -2136,51 +2205,6 @@ static void cvp_pm_qos_update(struct iris_hfi_device *device, bool vote_on)
 				}
 			}
 		}
-}
-
-static int iris_pm_qos_aggregate(void *device)
-{
-	struct iris_hfi_device *dev = NULL;
-	struct msm_cvp_core *core = NULL;
-	struct msm_cvp_inst *inst = NULL;
-	struct cvp_session_queue *sq = NULL;
-	u32 min_pm_qos_latency = PM_QOS_RESUME_LATENCY_DEFAULT_VALUE;
-
-	if (!device) {
-		dprintk(CVP_ERR, "%s Invalid device\n", __func__);
-		return -ENODEV;
-	}
-
-	dev = device;
-	core = cvp_driver->cvp_core;
-	mutex_lock(&core->lock);
-	list_for_each_entry(inst, &core->instances, list) {
-		sq = &inst->session_queue;
-		spin_lock(&sq->lock);
-		/* Consider the latency for aggregation only if session is in start state */
-		if (sq->state == QUEUE_START)
-			min_pm_qos_latency = min_pm_qos_latency < inst->pm_qos_latency ?
-							min_pm_qos_latency:inst->pm_qos_latency;
-		spin_unlock(&sq->lock);
-	}
-	mutex_unlock(&core->lock);
-
-	if (min_pm_qos_latency != dev->global_pm_qos_latency_us) {
-		mutex_lock(&dev->lock);
-		dprintk(CVP_PWR, "%s New aggregated minmum latency %d\n",
-				__func__, min_pm_qos_latency);
-		/* Put a threshold on user latency so that user can only use the latency
-		 * to acheive power saving. Malicius user must not be allowed to keep the
-		 * apps core away from LPM.
-		 */
-		if (min_pm_qos_latency > core->resources.pm_qos.latency_us) {
-			dev->global_pm_qos_latency_us = min_pm_qos_latency;
-			cvp_pm_qos_update(dev, true);
-		}
-		mutex_unlock(&dev->lock);
-	}
-
-	return 0;
 }
 
 static int __hwfence_regs_map(struct iris_hfi_device *device)
@@ -2845,7 +2869,7 @@ static int cvp_add_hfi_crc(struct eva_kmd_hfi_packet *in_pkt)
 		dprintk(CVP_ERR, "%s: invalid in_pkt\n", __func__);
 		return -1;
 	}
-#ifdef CONFIG_SUN_HFI
+#ifdef CONFIG_EVA_SUN
 	if (msm_cvp_fw_debug & HFI_DEBUG_MSG_CRC_EN) {
 #else
 	if (msm_cvp_fw_debug & HFI_DEBUG_CFG_BUF_CRC_EN) {
@@ -3282,6 +3306,12 @@ static void __process_sys_error(struct iris_hfi_device *device)
 	u32 sfr_buf_size = 0;
 
 	vsfr = (struct cvp_hfi_sfr_struct *)device->sfr.align_virtual_addr;
+
+	if (!vsfr) {
+		dprintk(CVP_ERR, "Failed to print SFR Message\n");
+		return;
+	}
+
 	sfr_buf_size = vsfr->bufSize;
 	if (vsfr && sfr_buf_size <= ALIGNED_SFR_SIZE) {
 		void *p = memchr(vsfr->rg_data, '\0', sfr_buf_size);
@@ -3483,14 +3513,12 @@ static void print_msg_hdr(void *hdr)
 {
 	struct cvp_hfi_msg_session_hdr *new_hdr =
 			(struct cvp_hfi_msg_session_hdr *)hdr;
-	dprintk(CVP_HFI, "HFI MSG received: %x %x %x %x %x %x %x %x %x %#llx\n",
+	dprintk(CVP_HFI, "HFI MSG received: %x %x %x %x %x %x %x %#llx\n",
 			new_hdr->header.size, new_hdr->header.packet_type,
 			new_hdr->header.session_id,
 			new_hdr->header.client_data.transaction_id,
 			new_hdr->header.client_data.data1,
 			new_hdr->header.client_data.data2,
-			new_hdr->header.client_data.data3,
-			new_hdr->header.client_data.data4,
 			new_hdr->error_type,
 			new_hdr->header.client_data.kdata);
 }
@@ -4699,6 +4727,7 @@ static int __iris_power_on(struct iris_hfi_device *device)
 {
 	struct msm_cvp_core *core;
 	int rc = 0;
+	u32 reg;
 
 	if (device->power_enabled)
 		return 0;
@@ -4734,6 +4763,10 @@ static int __iris_power_on(struct iris_hfi_device *device)
 	/* Thomas input to debug CPU NoC hang */
 	__write_register(device, CVP_NOC_SBM_FAULTINEN0_LOW, 0x1);
 	__write_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS, 0x3);
+
+	/* Send TCSR SOC VERSION to FW */
+	reg = __read_tcsr_register(device, TCSR_SOW_HW_VERSION);
+	__write_register(device, CVP_CPU_CS_SCIBCMDARG3, reg);
 
 	/* Remove below 2 register writes after HW_VERSION has valid version */
 	core = cvp_driver->cvp_core;
@@ -5135,8 +5168,12 @@ static struct iris_hfi_device *__add_device(struct msm_cvp_platform_resources *r
 
 	hdevice->res = res;
 	hdevice->callback = callback;
-	hdevice->global_pm_qos_latency_us = PM_QOS_RESUME_LATENCY_DEFAULT_VALUE;
 
+#ifdef CONFIG_EVA_SUN
+	hdevice->global_pm_qos_latency_us = res->pm_qos.latency_us;
+#else
+	hdevice->global_pm_qos_latency_us = PM_QOS_RESUME_LATENCY_DEFAULT_VALUE;
+#endif
 	__init_cvp_ops(hdevice);
 
 	hdevice->cvp_workq = create_singlethread_workqueue(
@@ -5260,7 +5297,6 @@ static void iris_init_hfi_callbacks(struct cvp_hfi_ops *ops_tbl)
 	ops_tbl->flush_debug_queue = iris_hfi_flush_debug_queue;
 	ops_tbl->noc_error_info = iris_hfi_noc_error_info;
 	ops_tbl->validate_session = iris_hfi_validate_session;
-	ops_tbl->pm_qos_update = iris_pm_qos_aggregate;
 	ops_tbl->debug_hook = iris_debug_hook;
 }
 

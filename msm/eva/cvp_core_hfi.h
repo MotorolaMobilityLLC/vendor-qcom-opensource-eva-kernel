@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.​
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef __H_CVP_CORE_HFI_H__
@@ -207,6 +207,7 @@ struct cvp_hal_data {
 	phys_addr_t firmware_base;
 	u8 __iomem *register_base;
 	u8 __iomem *gcc_reg_base;
+	u8 __iomem *tcsr_reg_base;
 	u32 register_size;
 	u32 gcc_reg_size;
 };
@@ -251,6 +252,7 @@ struct cvp_hal_ops {
 	void (*dump_noc_regs)(struct iris_hfi_device *device);
 	int (*enable_hw_power_collapse)(struct iris_hfi_device *device);
 	void (*check_tensilica_in_reset)(struct iris_hfi_device *device);
+	int (*pm_qos_update)(struct iris_hfi_device *device);
 };
 
 struct iris_hfi_device {
@@ -312,6 +314,7 @@ int unload_cvp_fw_impl(struct iris_hfi_device *device);
 void cvp_clock_reg_print(struct iris_hfi_device *dev);
 struct msm_cvp_inst *cvp_get_inst_from_id(struct msm_cvp_core *core,
 	unsigned int session_id);
+void cvp_pm_qos_update(struct iris_hfi_device *device, bool vote_on);
 
 #define msm_cvp_cmd_tracing_from_sw(cmd_hdr, tag) ({ \
 	if (((msm_cvp_debug & CVP_TRACE) == CVP_TRACE) && \
