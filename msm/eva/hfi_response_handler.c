@@ -482,7 +482,7 @@ struct msm_cvp_inst *cvp_get_inst_from_id(struct msm_cvp_core *core,
 retry:
 	if (mutex_trylock(&core->lock)) {
 		list_for_each_entry(inst, &core->instances, list) {
-			if (hash32_ptr(inst->session) == session_id) {
+			if (inst->sess_id == session_id) {
 				match = true;
 				break;
 			}
@@ -633,7 +633,7 @@ static int hfi_process_session_cvp_msg(u32 device_id,
 	if (get_msg_errorcode(pkt) == HFI_ERR_SESSION_HW_HANG_DETECTED) {
 		dprintk(CVP_ERR, "%s Hardware Hang Observed:\n", __func__);
 		cvp_clock_reg_print(dev);
-		BUG_ON(!msm_cvp_hw_hang_recovery);
+		msm_cvp_bug_on(!msm_cvp_hw_hang_recovery);
 	}
 
 	wake_up_all(&sq->wq);
