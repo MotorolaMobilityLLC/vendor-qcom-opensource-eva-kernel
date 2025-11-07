@@ -29,11 +29,11 @@ int msm_cvp_session_error_recovery = !1;
 int msm_cvp_hw_hang_recovery = !1;
 int msm_cvp_hw_wd_recovery = !1;
 #else
-int msm_cvp_fw_low_power_mode = 1;
-bool msm_cvp_syscache_disable = !true;
-int msm_cvp_session_error_recovery = 1;
-int msm_cvp_hw_hang_recovery = 1;
-int msm_cvp_hw_wd_recovery = 1;
+int msm_cvp_fw_low_power_mode = !1;
+bool msm_cvp_syscache_disable = true;
+int msm_cvp_session_error_recovery = !1;
+int msm_cvp_hw_hang_recovery = !1;
+int msm_cvp_hw_wd_recovery = !1;
 #endif
 #ifdef USE_PRESIL42
 bool msm_cvp_auto_pil = !true;
@@ -702,7 +702,7 @@ struct dentry *msm_cvp_debugfs_init_inst(struct msm_cvp_inst *inst,
 		dprintk(CVP_ERR, "Invalid params, inst: %pK\n", inst);
 		goto exit;
 	}
-	snprintf(debugfs_name, MAX_DEBUGFS_NAME, "inst_%pK", inst);
+	snprintf(debugfs_name, MAX_DEBUGFS_NAME, "inst_%llx", inst);
 
 	idata = kzalloc(sizeof(*idata), GFP_KERNEL);
 	if (!idata) {

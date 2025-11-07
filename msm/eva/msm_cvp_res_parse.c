@@ -996,6 +996,8 @@ int cvp_read_platform_resources_from_drv_data(
 			"qcom,qos_noc_urgency_low_a_bitmask");
 	res->qos_noc_urgency_low_b_bitmask = find_key_value(platform_data,
 			"qcom,qos_noc_urgency_low_b_bitmask");
+	res->rcg_vnoc_clk_en_low = find_key_value(platform_data,
+			"qcom,rcg_vnoc_clk_en_low");
 
 	res->vpu_ver = platform_data->vpu_ver;
 	res->ubwc_config = platform_data->ubwc_config;
@@ -1215,6 +1217,16 @@ int msm_cvp_smmu_fault_handler(struct iommu_domain *domain,
 #ifdef CVP_SW_DBG_BUF_ENABLED
 	core->kmd_trace.kmd_debug_log.smmu_debug.smmu_fault_cnt = core->smmu_fault_count;
 #endif
+
+	mutex_lock(&core->lock);
+	hdev = core->dev_ops->hfi_device_data;
+	if (hdev) {
+		hdev->error = CVP_ERR_NOC_ERROR;
+		if (msm_cvp_smmu_fault_recovery)
+			call_hfi_op(core->dev_ops, debug_hook, hdev);
+	}
+	mutex_unlock(&core->lock);
+
 	if (core->smmu_fault_count > 0) {
 		core->smmu_fault_count++;
 		return -ENOSYS;
