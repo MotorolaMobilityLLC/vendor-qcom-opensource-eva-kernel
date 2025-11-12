@@ -452,8 +452,12 @@ static void handle_session_init_done(enum hal_command_response cmd, void *data)
 	if (!inst) {
 		dprintk(CVP_WARN, "%s:Got a response for an inactive session %#x\n",
 				__func__, response->session_id);
-		list_for_each_entry(inst, &core->instances, list)
-			cvp_print_inst(CVP_WARN, inst);
+		list_for_each_entry(inst, &core->instances, list) {
+			if (kref_get_unless_zero(&inst->kref)) {
+				cvp_print_inst(CVP_WARN, inst);
+				cvp_put_inst(inst);
+			}
+		}
 		return;
 	}
 
@@ -1556,7 +1560,7 @@ int msm_cvp_noc_error_info(struct msm_cvp_core *core)
 	call_hfi_op(ops_tbl, noc_error_info, ops_tbl->hfi_device_data);
 
 	if (core->smmu_fault_count >= core->resources.max_ssr_allowed) {
-		dprintk(CVP_WARN, "msm_cvp_smmu_fault_recovery %d\n",
+		dprintk(CVP_INFO, "msm_cvp_smmu_fault_recovery %d\n",
 				msm_cvp_smmu_fault_recovery);
 		if (msm_cvp_smmu_fault_recovery)
 			core->resources.non_fatal_pagefaults = 1;
