@@ -464,6 +464,61 @@ static struct msm_cvp_common_data sm8845_common_data[] = {
 	}
 };
 
+static struct msm_cvp_common_data sm8975_common_data[] = {
+	{
+		.key = "qcom,pm-qos-latency-us",
+		.value = 50,
+	},
+	{
+		.key = "qcom,sw-power-collapse",
+#ifdef USE_PRESIL
+		.value = 0,
+#else
+		.value = 1,
+#endif
+	},
+	{
+		.key = "qcom,domain-attr-non-fatal-faults",
+		.value = 0,
+	},
+	{
+		.key = "qcom,max-secure-instances",
+		.value = 2,
+	},
+	{
+		.key = "qcom,max-supported-instances",
+		.value = 32,
+	},
+	{
+		.key = "qcom,max-ssr-allowed",
+		.value = 1,
+	},
+	{
+		.key = "qcom,power-collapse-delay",
+		.value = 3000,
+	},
+	{
+		.key = "qcom,hw-resp-timeout",
+#ifdef USE_PRESIL
+		.value = 60000,
+#else
+		.value = 2000,
+#endif
+	},
+	{
+		.key = "qcom,dsp-resp-timeout",
+		.value = 1000,
+	},
+	{
+		.key = "qcom,debug-timeout",
+		.value = 0,
+	},
+	{
+		.key = "qcom,dsp-enabled",
+		.value = 1,
+	}
+};
+
 /* Default UBWC config for LPDDR5 */
 static struct msm_cvp_ubwc_config_data kona_ubwc_data[] = {
 	UBWC_CONFIG(1, 1, 1, 0, 0, 0, 8, 32, 16, 0, 0),
@@ -601,6 +656,20 @@ static struct msm_cvp_platform_data sm8845_data = {
 	.hal_version = KNP_HAL_VER,
 };
 
+static struct msm_cvp_platform_data sm8975_data = {
+	.common_data = sm8975_common_data,
+	.common_data_length = ARRAY_SIZE(sm8975_common_data),
+	.sku_version = 0,
+	.vpu_ver = VPU_VERSION_5,
+	.ubwc_config = kona_ubwc_data,	/*Reuse Kona setting*/
+	.noc_qos = &pakala_noc_qos,
+	.vm_id = 1,
+	.cvp_hfi = cvp_hfi_defs_v2,
+	.cvp_hfi_msg = cvp_hfi_msg_defs_v2,
+	.hfi_ver = 2,
+	.hal_version = HAWI_HAL_VER,
+};
+
 static const struct of_device_id msm_cvp_dt_match[] = {
 	{
 		.compatible = "qcom,waipio-cvp",
@@ -629,6 +698,10 @@ static const struct of_device_id msm_cvp_dt_match[] = {
 	{
 		.compatible = "qcom,alor-cvp",
 		.data = &sm8845_data,
+	},
+	{
+		.compatible = "qcom,art-cvp",
+		.data = &sm8975_data,
 	},
 	{},
 };
@@ -2308,14 +2381,14 @@ const char *get_pkt_name_from_type(u32 pkt_type)
 		u32 mask;
 		int pkt_idx;
 
-		if ((pkt_type & 0x03000000) == HFI_CMD_SESSION_EVA_OFFSET) {
+		if ((pkt_type & 0x03000000) == HFI_CMD_OFFSET) {
 			int pkt_idx = get_pkt_index_from_type(pkt_type);
 
 			if ((pkt_idx < 0) || pkt_idx >= (MAX_PKT_IDX))
 				return "";
 			else
 				return cvp_hfi_defs[pkt_idx].name;
-		} else if (((pkt_type & 0x03000000) == HFI_MSG_SESSION_EVA_OFFSET)) {
+		} else if (((pkt_type & 0x03000000) == HFI_MSG_OFFSET)) {
 			mask = pkt_type & 0x3000;
 			pkt_idx = -EINVAL;
 

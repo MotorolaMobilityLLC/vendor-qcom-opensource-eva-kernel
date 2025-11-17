@@ -33,6 +33,7 @@ enum queue_state {
 
 #define DEFAULT_HAL_VER 1
 #define KNP_HAL_VER 2
+#define HAWI_HAL_VER 3
 
 #ifdef CONFIG_EVA_KALAMA
 #define CVP_SYNX_ENABLED 1
@@ -59,6 +60,10 @@ enum queue_state {
 #define CVP_SW_DBG_BUF_ENABLED 1
 #endif /* End of CONFIG_EVA_CANOE*/
 
+
+#ifdef CONFIG_EVA_ART
+#define USE_PRESIL 1
+#endif /* End of CONFIG_EVA_ART*/
 
 #ifdef CONFIG_EVA_WAIPIO
 #define CVP_MINIDUMP_ENABLED 1

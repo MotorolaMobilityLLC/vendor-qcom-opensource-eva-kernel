@@ -132,6 +132,8 @@ static int msm_cvp_initialize_core(struct platform_device *pdev,
 	INIT_LIST_HEAD(&core->instances);
 	mutex_init(&core->lock);
 	mutex_init(&core->clk_lock);
+	mutex_init(&core->idr_lock);
+	idr_init(&core->sess_idr);
 
 	core->state = CVP_CORE_UNINIT;
 	for (i = SYS_MSG_INDEX(SYS_MSG_START);
@@ -402,14 +404,17 @@ static int msm_probe_cvp_device(struct platform_device *pdev)
 		dprintk(CVP_DSP, "DSP interface not enabled\n");
 	}
 
-	if (core->platform_data->hal_version == DEFAULT_HAL_VER)
+	if (core->platform_data->hal_version == DEFAULT_HAL_VER) {
 		set_pakala_hal_functions();
-	else if (core->platform_data->hal_version == KNP_HAL_VER)
+	} else if (core->platform_data->hal_version == KNP_HAL_VER) {
 		set_kaanapali_hal_functions();
-	else {
+	} else if (core->platform_data->hal_version == HAWI_HAL_VER) {
+		set_hawi_hal_functions();
+	} else {
 		dprintk(CVP_ERR, "Invalid hal_version %d\n", core->platform_data->hal_version);
 		rc = -EINVAL;
 	}
+
 	return rc;
 
 err_fail_sub_device_probe:
@@ -512,6 +517,8 @@ static int msm_cvp_remove(struct platform_device *pdev)
 	msm_cvp_free_platform_resources(&core->resources);
 	sysfs_remove_group(&pdev->dev.kobj, &msm_cvp_core_attr_group);
 	dev_set_drvdata(&pdev->dev, NULL);
+	idr_destroy(&core->sess_idr);
+	mutex_destroy(&core->idr_lock);
 	mutex_destroy(&core->lock);
 	mutex_destroy(&core->clk_lock);
 	kfree(core);

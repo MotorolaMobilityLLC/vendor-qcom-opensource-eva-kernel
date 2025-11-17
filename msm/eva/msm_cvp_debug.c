@@ -24,8 +24,16 @@ EXPORT_SYMBOL(msm_cvp_debug_out);
 
 #ifdef USE_PRESIL
 int msm_cvp_fw_low_power_mode = !1;
+bool msm_cvp_syscache_disable = true;
+int msm_cvp_session_error_recovery = !1;
+int msm_cvp_hw_hang_recovery = !1;
+int msm_cvp_hw_wd_recovery = !1;
 #else
 int msm_cvp_fw_low_power_mode = 1;
+bool msm_cvp_syscache_disable = !true;
+int msm_cvp_session_error_recovery = 1;
+int msm_cvp_hw_hang_recovery = 1;
+int msm_cvp_hw_wd_recovery = 1;
 #endif
 #ifdef USE_PRESIL42
 bool msm_cvp_auto_pil = !true;
@@ -41,7 +49,6 @@ bool msm_cvp_thermal_mitigation_disabled = !true;
 bool msm_cvp_cacheop_disabled = !true;
 bool msm_cvp_probe_allowed = true;
 int msm_cvp_clock_voting = !1;
-bool msm_cvp_syscache_disable = !true;
 bool msm_cvp_dsp_disable = !true;
 #ifdef CVP_MMRM_ENABLED
 bool msm_cvp_mmrm_enabled = true;
@@ -51,10 +58,7 @@ bool msm_cvp_mmrm_enabled = !true;
 bool msm_cvp_dcvs_disable = !true;
 int msm_cvp_minidump_enable = !1;
 int cvp_kernel_fence_enabled = 2;
-int msm_cvp_hw_wd_recovery = 1;
 int msm_cvp_smmu_fault_recovery = !1;
-int msm_cvp_session_error_recovery = 1;
-int msm_cvp_hw_hang_recovery = 1;
 #ifdef CVP_SW_DBG_BUF_ENABLED
 int msm_cvp_sw_dbg_buf_dump = 1;
 #endif
@@ -265,6 +269,8 @@ static int session_info_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
+extern char hw_names[HFI_MAX_HW_THREADS][8];
+
 static ssize_t session_info_read(struct file *file, char __user *buf,
 		size_t count, loff_t *ppos)
 {
@@ -296,7 +302,7 @@ static ssize_t session_info_read(struct file *file, char __user *buf,
 			inst->session_type == MSM_CVP_USER ? "User" : "Kernel");
 		cur += write_str(cur, end - cur, "proc name: %s\n", inst->proc_name);
 		cur += write_str(cur, end - cur, "session name: %s\n", inst->prop.session_name);
-		cur += write_str(cur, end - cur, "session id: %#x\n",hash32_ptr(inst->session));
+		cur += write_str(cur, end - cur, "session id: %#x\n", inst->sess_id);
 		cur += write_str(cur, end - cur, "is secure: %u\n", inst->prop.is_secure);
 		cur += write_str(cur, end - cur, "priority: %u\n", inst->prop.priority);
 		cur += write_str(cur, end - cur, "qos latency: %u\n", inst->pm_qos_latency);
@@ -307,6 +313,17 @@ static ssize_t session_info_read(struct file *file, char __user *buf,
 			cur += write_str(cur, end - cur, "%s size: %d bytes\n",
 				list_node->info.feature, list_node->info.persist_size);
 		}
+		cur += write_str(cur, end - cur, "Power info:\n");
+		for (int j = 0; j < HFI_MAX_HW_THREADS; j++)
+			if (inst->prop.cycles[j])
+				cur += write_str(cur, end - cur, "%s clock: %u clock_op: %u\n",
+					hw_names[j], inst->prop.cycles[j],
+					inst->prop.op_cycles[j]);
+
+		cur += write_str(cur, end - cur, "fw clock %u fw clock_op %u\n",
+				inst->prop.fw_cycles, inst->prop.fw_op_cycles);
+		cur += write_str(cur, end - cur, "ddr_bw %u ddr_op_bw %u\n",
+				inst->prop.ddr_bw, inst->prop.ddr_op_bw);
 	}
 	mutex_unlock(&core->lock);
 
