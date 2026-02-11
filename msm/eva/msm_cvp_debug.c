@@ -31,9 +31,9 @@ int msm_cvp_hw_wd_recovery = !1;
 #else
 int msm_cvp_fw_low_power_mode = 1;
 bool msm_cvp_syscache_disable = !true;
-int msm_cvp_session_error_recovery = !1;
-int msm_cvp_hw_hang_recovery = !1;
-int msm_cvp_hw_wd_recovery = !1;
+int msm_cvp_session_error_recovery = 1;
+int msm_cvp_hw_hang_recovery = 1;
+int msm_cvp_hw_wd_recovery = 1;
 #endif
 #ifdef USE_PRESIL42
 bool msm_cvp_auto_pil = !true;
@@ -276,7 +276,6 @@ static ssize_t session_info_read(struct file *file, char __user *buf,
 {
 	struct msm_cvp_core *core = file->private_data;
 	struct msm_cvp_inst *inst = NULL;
-	struct msm_cvp_persist_list *list_node;
 
 	char *dbuf, *cur, *end;
 	ssize_t len = 0;
@@ -309,10 +308,6 @@ static ssize_t session_info_read(struct file *file, char __user *buf,
 		cur += write_str(cur, end - cur, "state: %d\n", inst->state);
 		cur += write_str(cur, end - cur, "total persist_usage %d bytes, frame_usage %d\n",
 					inst->persist_usage, inst->frame_usage);
-		list_for_each_entry(list_node, &inst->persist_list.list, list) {
-			cur += write_str(cur, end - cur, "%s size: %d bytes\n",
-				list_node->info.feature, list_node->info.persist_size);
-		}
 		cur += write_str(cur, end - cur, "Power info:\n");
 		for (int j = 0; j < HFI_MAX_HW_THREADS; j++)
 			if (inst->prop.cycles[j])
