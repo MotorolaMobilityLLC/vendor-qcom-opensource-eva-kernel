@@ -67,8 +67,8 @@ int print_smem(u32 tag, const char *str, struct msm_cvp_inst *inst,
 				str, smem->dma_buf, smem->size, smem->device_addr);
 
 			dprintk(tag,
-				"pkt_type %s buf_idx %#x fd %d cached %d\n",
-				 name, smem->buf_idx, smem->fd, smem->cached);
+				"pkt_type %s buf_idx %#x fd %d cached %d buf_name %s\n",
+				 name, smem->buf_idx, smem->fd, smem->cached, smem->dma_buf->name);
 		} else {
 			dprintk(tag,
 				"%s: %x : 0x%llx size %d flags %#x iova %#x\n",
@@ -76,9 +76,9 @@ int print_smem(u32 tag, const char *str, struct msm_cvp_inst *inst,
 				smem->size, smem->flags, smem->device_addr);
 
 			dprintk(tag,
-				"ref %d pkt_type %s buf_idx %#x fd %d cached %d\n",
+				"ref %d pkt_type %s buf_idx %#x fd %d cached %d buf_name %s\n",
 				atomic_read(&smem->refcount), name, smem->buf_idx,
-				smem->fd, smem->cached);
+				smem->fd, smem->cached, smem->dma_buf->name);
 		}
 	}
 	return 0;
@@ -133,7 +133,6 @@ int print_smem_dsp(u32 tag, const char *str, struct cvp_dsp_trace_session *dsp_t
 	int i;
 	char name[PKT_NAME_LEN] = "Unknown";
 
-
 	if (!(tag & msm_cvp_debug))
 		return 0;
 
@@ -150,14 +149,16 @@ int print_smem_dsp(u32 tag, const char *str, struct cvp_dsp_trace_session *dsp_t
 
 		if (!atomic_read(&smem->refcount))
 			dprintk(tag,
-				" UNUSED mapping %s: 0x%llx session id %#x size %d iova %#x cached %d pkt_type %s buf_idx %#x fd %d\n",
+				"UNUSED mapping %s: 0x%llx sessionid %#x size %d iova %#x pkt_type %s buf_idx %#x fd %d name %s\n",
 				str, smem->dma_buf, dsp_trace_sess->session_id, smem->size,
-				smem->device_addr, smem->cached, name, smem->buf_idx, smem->fd);
+				smem->device_addr, name, smem->buf_idx, smem->fd,
+				smem->dma_buf->name);
 		else
 			dprintk(tag,
-				"%s: session id %x: 0x%llx size %d flags %#x iova %#x cached %d ref %d pkt_type %s buf_idx %#x fd %d\n",
+				"%s:sessionid %x: 0x%llx size %d flags %#x iova %#x ref %d pkt_type %s buf_idx %#x fd %d name %s\n",
 				str, dsp_trace_sess->session_id, smem->dma_buf, smem->size, smem->flags, smem->device_addr,
-				smem->cached, atomic_read(&smem->refcount), name, smem->buf_idx, smem->fd);
+				atomic_read(&smem->refcount), name, smem->buf_idx,
+				smem->fd, smem->dma_buf->name);
 	}
 	return 0;
 }
@@ -1260,21 +1261,21 @@ static struct msm_cvp_smem *msm_cvp_session_find_smem(struct msm_cvp_inst *inst,
 		}
 	}
 	mutex_unlock(&inst->frames.lock);
-
 	return NULL;
 }
 
-static void msm_cvp_free_unused_mapping(struct msm_cvp_inst *inst)
+static int msm_cvp_free_unused_mapping(struct msm_cvp_inst *inst)
 {
 	struct msm_cvp_core *core = cvp_driver->cvp_core;
 	struct rb_node *node;
 	int rc = 0;
+	int num_freed_mappings = 0;
 
 	mutex_lock(&inst->dma_cache.lock);
 	node = rb_first(&inst->dma_cache.rbtree);
 	while (node) {
-		struct msm_cvp_smem *smem = rb_entry(node, struct msm_cvp_smem, node);
 		struct rb_node *next = rb_next(node);
+		struct msm_cvp_smem *smem = rb_entry(node, struct msm_cvp_smem, node);
 
 		if (atomic_read(&smem->refcount) == 0) {
 			print_smem(CVP_MEM, "free", inst, smem);
@@ -1290,10 +1291,12 @@ static void msm_cvp_free_unused_mapping(struct msm_cvp_inst *inst)
 			}
 			cvp_kmem_cache_free(&cvp_driver->smem_cache, smem);
 			inst->dma_cache.nr--;
+			num_freed_mappings++;
 		}
 		node = next;
 	}
 	mutex_unlock(&inst->dma_cache.lock);
+	return num_freed_mappings;
 }
 
 static void msm_cvp_add_smem_rb_node(struct msm_cvp_inst *inst,
@@ -1303,6 +1306,7 @@ static void msm_cvp_add_smem_rb_node(struct msm_cvp_inst *inst,
 	struct msm_cvp_smem *smem2;
 	struct msm_cvp_core *core = cvp_driver->cvp_core;
 
+    mutex_lock(&inst->dma_cache.lock);
 	node = &inst->dma_cache.rbtree.rb_node;
 	while (*node != NULL) {
 		parent = *node;
@@ -1318,6 +1322,7 @@ static void msm_cvp_add_smem_rb_node(struct msm_cvp_inst *inst,
 	rb_link_node(&smem->node, parent, node);
 	rb_insert_color(&smem->node, &inst->dma_cache.rbtree);
 	inst->dma_cache.nr++;
+	mutex_unlock(&inst->dma_cache.lock);
 	atomic_add(smem->size, &inst->va_inst_watermark);
 	atomic_add(smem->size, &core->va_watermark);
 }
@@ -1325,70 +1330,81 @@ static void msm_cvp_add_smem_rb_node(struct msm_cvp_inst *inst,
 static int msm_cvp_session_add_smem(struct msm_cvp_inst *inst,
 				struct msm_cvp_smem *smem)
 {
-	int rc = 0;
-	struct msm_cvp_smem *smem2;
-	struct rb_node *node;
 	struct msm_cvp_core *core;
-	int index = 0;
+	int freed_mappings = 0;
 
 	core = cvp_driver->cvp_core;
-	mutex_lock(&inst->dma_cache.lock);
-	if (inst->dma_cache.nr < MAX_DMABUF_NUMS) {
+	if (inst->dma_cache.nr < inst->dma_cache.max_capacity) {
 		msm_cvp_add_smem_rb_node(inst, smem);
 	} else {
-		node = rb_first(&inst->dma_cache.rbtree);
-		index = 0;
 
-		while (node && index < inst->dma_cache.nr) {
-			smem2 = rb_entry(node, struct msm_cvp_smem, node);
+		freed_mappings = msm_cvp_free_unused_mapping(inst);
 
-			if (smem2 && !atomic_read(&smem2->refcount)) {
-				rb_erase(&smem2->node,
-					&inst->dma_cache.rbtree);
-				inst->dma_cache.nr--;
-				rc = msm_cvp_unmap_smem(inst, smem2, "unmap cpu");
-				if (rc)
-					dprintk(CVP_ERR, "%s: Fail to unmap smem 0x%x, error %d\n",
-						__func__, smem2, rc);
-				else {
-					msm_cvp_smem_put_dma_buf(smem2->dma_buf);
-					atomic_sub(smem2->size, &inst->va_inst_watermark);
-					atomic_sub(smem2->size, &core->va_watermark);
-				}
-				cvp_kmem_cache_free(&cvp_driver->smem_cache, smem2);
-				msm_cvp_add_smem_rb_node(inst, smem);
-				goto exit;
-			}
-			node = rb_next(node);
-			index++;
+		if(inst->dma_cache.max_capacity < 256)
+			inst->dma_cache.max_capacity = 256;
+
+		if(freed_mappings == 0)
+		{
+			atomic_inc(&smem->refcount);
+			dprintk(CVP_MEM,
+				"%s: reached limit, fallback to buf mapping list\n", __func__);
+			dprintk(CVP_MEM,
+				"%s: fd %d, dma_buf %#llx, smem->refcount %d\n",
+				__func__, smem->fd, smem->dma_buf, atomic_read(&smem->refcount));
+			return -ENOMEM;
 		}
-		atomic_inc(&smem->refcount);
-		dprintk(CVP_MEM,
-			"%s: reached limit, fallback to buf mapping list\n", __func__);
-		dprintk(CVP_MEM,
-			"%s: fd %d, dma_buf %#llx, smem->refcount %d\n",
-			__func__, smem->fd, smem->dma_buf, atomic_read(&smem->refcount));
-		mutex_unlock(&inst->dma_cache.lock);
-		return -ENOMEM;
+		else
+			msm_cvp_add_smem_rb_node(inst, smem);
 	}
-exit:
 	atomic_inc(&smem->refcount);
-	mutex_unlock(&inst->dma_cache.lock);
-	dprintk(CVP_MEM, "%s: Added entry %d into cache\n", __func__, index);
+	dprintk(CVP_MEM, "%s: Added entry into cache total %d\n", __func__, inst->dma_cache.nr);
 	dprintk(CVP_MEM, "%s: fd %d, dma_buf %#llx, smem->refcount %d\n",
 		__func__, smem->fd, smem->dma_buf, atomic_read(&smem->refcount));
 
-	if (inst->dma_cache.nr == MAX_DMABUF_NUMS ||
-		atomic_read(&core->va_watermark) > IOVA_THRESHOLD) {
-		dprintk(CVP_MEM,
-			"%s: bufs reached to %d or IOVA threashold %d. cleaning up ...\n",
-			__func__, inst->dma_cache.nr, atomic_read(&core->va_watermark));
-		msm_cvp_free_unused_mapping(inst);
+	if (atomic_read(&core->va_watermark) > IOVA_THRESHOLD) {
+
+           // Only schedule if not already pending
+           if (!work_pending(&core->iova_cleanup_work)) {
+               schedule_work(&core->iova_cleanup_work);
+           }
 	}
+	CVPKERNEL_ATRACE_END("msm_cvp_add_smem_call");
 
 	return 0;
 }
 
+void msm_cvp_iova_cleanup_handler(struct work_struct *work)
+{
+	CVPKERNEL_ATRACE_BEGIN("msm_cvp_cleanup_handler");
+	struct msm_cvp_core *core;
+	struct msm_cvp_inst *inst = NULL, *inst_temp;
+	int freed_mappings = 0;
+
+	if (!work)
+		return;
+
+	core = container_of(work, struct msm_cvp_core, iova_cleanup_work);
+
+	if (!core) {
+		dprintk(CVP_ERR, "%s: Invalid params\n", __func__);
+		return;
+	}
+	dprintk(CVP_MEM,
+		"%s: Cleanup, IOVA threashold %d. cleaning up ...\n",
+		__func__,  atomic_read(&core->va_watermark));
+
+	mutex_lock(&core->lock);
+	list_for_each_entry_safe(inst, inst_temp, &core->instances, list) {
+            freed_mappings += msm_cvp_free_unused_mapping(inst);
+	}
+	mutex_unlock(&core->lock);
+
+	CVPKERNEL_ATRACE_END("msm_cvp_cleanup_handler");
+
+	dprintk(CVP_MEM,
+		"%s: After clean up IOVA threashold %d. cleaning up ...\n",
+		__func__, atomic_read(&core->va_watermark));
+}
 static struct msm_cvp_smem *msm_cvp_session_get_smem(struct msm_cvp_inst *inst,
 						struct cvp_buf_type *buf,
 						bool is_persist,
@@ -1913,9 +1929,6 @@ int msm_cvp_unmap_user_persist(struct msm_cvp_inst *inst,
 	struct cvp_hfi_cmd_session_hdr *cmd_hdr;
 	int i, ret;
 	u32 iova;
-	struct msm_cvp_persist_list *list_node, *dummy1;
-	struct cvp_hfi_persist_buffer_packet *persist_pkt =
-		(struct cvp_hfi_persist_buffer_packet *) in_pkt;
 
 	dprintk(CVP_ERR, "%s: Unsupported request\n", __func__);
 	return -EINVAL;
@@ -1946,15 +1959,6 @@ int msm_cvp_unmap_user_persist(struct msm_cvp_inst *inst,
 		}
 		buf->fd = iova;
 	}
-	mutex_lock(&inst->persist_list.lock);
-	list_for_each_entry_safe(list_node, dummy1, &inst->persist_list.list, list) {
-		if (!strcmp(list_node->info.feature,
-				get_feature_name_from_type(persist_pkt->nCVKernelType))) {
-			list_del(&list_node->list);
-			kfree(list_node);
-		}
-	mutex_unlock(&inst->persist_list.lock);
-}
 	return 0;
 }
 
@@ -1964,13 +1968,9 @@ int msm_cvp_map_user_persist(struct msm_cvp_inst *inst,
 {
 	struct cvp_buf_type *buf;
 	struct cvp_hfi_cmd_session_hdr *cmd_hdr;
-	struct persist_info node;
-	struct msm_cvp_persist_list *list_node;
 	int i, ret;
 	u32 iova;
 	u64 ktid;
-	struct cvp_hfi_persist_buffer_packet *persist_pkt =
-			(struct cvp_hfi_persist_buffer_packet *) in_pkt;
 
 	if (!offset || !buf_num)
 		return 0;
@@ -2012,17 +2012,6 @@ int msm_cvp_map_user_persist(struct msm_cvp_inst *inst,
 	print_persist_buffer_info(CVP_MEM, "MAP user persist", 0,
 		inst, in_pkt);
 
-	strscpy(node.feature, get_feature_name_from_type(persist_pkt->nCVKernelType));
-	node.feature[sizeof(node.feature) - 1] = '\0';
-	node.persist_size = persist_pkt->nPersist1Buffer.size + persist_pkt->nPersist2Buffer.size +
-				persist_pkt->nPersist3Buffer.size;
-	list_node = kmalloc(sizeof(struct msm_cvp_persist_list), GFP_KERNEL);
-	if (list_node) {
-		mutex_lock(&inst->persist_list.lock);
-		list_node->info = node;
-		list_add_tail(&list_node->list, &inst->persist_list.list);
-		mutex_unlock(&inst->persist_list.lock);
-	}
 	return 0;
 }
 
@@ -2054,6 +2043,7 @@ int msm_cvp_map_frame(struct msm_cvp_inst *inst,
 
 	if (!offset || !buf_num)
 		return 0;
+
 	if (offset < (sizeof(struct cvp_hfi_cmd_session_hdr)/sizeof(u32))) {
 		dprintk(CVP_ERR, "%s: Incorrect offset in cmd %d\n", __func__, offset);
 		return -EINVAL;
@@ -2069,7 +2059,6 @@ int msm_cvp_map_frame(struct msm_cvp_inst *inst,
 	frame = cvp_kmem_cache_zalloc(&cvp_driver->frame_cache, GFP_KERNEL);
 	if (!frame)
 		return -ENOMEM;
-
 	frame->ktid = ktid;
 	frame->nr = 0;
 	frame->pkt_type = cmd_hdr->header.packet_type;
@@ -2122,7 +2111,6 @@ int msm_cvp_map_frame(struct msm_cvp_inst *inst,
 	list_add_tail(&frame->list, &inst->frames.list);
 	mutex_unlock(&inst->frames.lock);
 	dprintk(CVP_MEM, "%s: map frame %llu\n", __func__, ktid);
-
 	return 0;
 }
 
@@ -2137,7 +2125,6 @@ int msm_cvp_session_deinit_buffers(struct msm_cvp_inst *inst)
 	struct eva_kmd_buffer buf;
 	struct list_head *ptr = (struct list_head *)0xdead;
 	struct list_head *next = (struct list_head *)0xdead;
-	struct msm_cvp_persist_list *list_node, *dummy2;
 	struct msm_cvp_core *core = cvp_driver->cvp_core;
 
 	session = (struct cvp_hal_session *)inst->session;
@@ -2199,12 +2186,6 @@ int msm_cvp_session_deinit_buffers(struct msm_cvp_inst *inst)
 	}
 	mutex_unlock(&inst->persistbufs.lock);
 
-	mutex_lock(&inst->persist_list.lock);
-	list_for_each_entry_safe(list_node, dummy2, &inst->persist_list.list, list) {
-		list_del(&list_node->list);
-		kfree(list_node);
-	}
-	mutex_unlock(&inst->persist_list.lock);
 	mutex_lock(&inst->dma_cache.lock);
 	node = rb_first(&inst->dma_cache.rbtree);
 
@@ -2281,17 +2262,17 @@ void msm_cvp_print_dsp_buf_info(struct cvp_internal_buf *buf,
 
 		if (!atomic_read(&smem->refcount))
 			dprintk(tag,
-				" UNUSED mapping %s of PD %#x: 0x%llx size %d iova %#x cached %d pkt_type %s buf_idx %#x fd %d\n",
+				"UNUSED mapping %s of PD %#x: 0x%llx size %d iova %#x pkt_type %s buf_idx %#x fd %d name %s\n",
 				"PD mapping", frpc_node->handle, smem->dma_buf,
-				smem->size, smem->device_addr, smem->cached,
-				name, smem->buf_idx, smem->fd);
+				smem->size, smem->device_addr,
+				name, smem->buf_idx, smem->fd, smem->dma_buf->name);
 		else
 			dprintk(tag,
-				"%s: PD  %#x: 0x%llx size %d flags %#x iova %#x cached %d ref %d pkt_type %s buf_idx %#x fd %d\n",
+				"%s: PD  %#x: 0x%llx size %d flags %#x iova %#x ref %d pkt_type %s buf_idx %#x fd %d name %s\n",
 				"PD mapping", frpc_node->handle, smem->dma_buf,
 				smem->size, smem->flags, smem->device_addr,
-				smem->cached, atomic_read(&smem->refcount),
-				name, smem->buf_idx, smem->fd);
+				atomic_read(&smem->refcount),
+				name, smem->buf_idx, smem->fd, smem->dma_buf->name);
 	}
 
 	if (!raw) {
@@ -2432,17 +2413,17 @@ void msm_cvp_print_frpc_bufs(struct cvp_dsp_fastrpc_driver_entry *frpc_node, u32
 
 				if (!atomic_read(&smem->refcount))
 					dprintk(tag,
-						" UNUSED mapping %s of PD %#x: 0x%llx size %d iova %#x cached %d pkt_type %s buf_idx %#x fd %d\n",
+						"UNUSED mapping %s of PD %#x: 0x%llx size %d iova %#x pkt_type %s buf_idx %#x fd %d name %s\n",
 						"PD mapping", smem->dma_buf, frpc_node->handle,
-						smem->size, smem->device_addr, smem->cached,
-						name, smem->buf_idx, smem->fd);
+						smem->size, smem->device_addr,
+						name, smem->buf_idx, smem->fd, smem->dma_buf->name);
 				else
 					dprintk(tag,
-						"%s: PD %#x: 0x%llx size %d flags %#x iova %#x cached %d ref %d pkt_type %s buf_idx %#x fd %d\n",
+						"%s: PD %#x: 0x%llx size %d flags %#x iova %#x ref %d pkt_type %s buf_idx %#x fd %d name %s\n",
 						"PD mapping", smem->dma_buf, frpc_node->handle,
 						smem->size, smem->flags, smem->device_addr,
-						smem->cached, atomic_read(&smem->refcount),
-						name, smem->buf_idx, smem->fd);
+						atomic_read(&smem->refcount),
+						name, smem->buf_idx, smem->fd, smem->dma_buf->name);
 			}
 		}
 	}
@@ -2454,8 +2435,6 @@ struct cvp_internal_buf *cvp_allocate_arp_bufs(struct msm_cvp_inst *inst,
 	struct cvp_internal_buf *buf;
 	struct msm_cvp_list *buf_list;
 	u32 smem_flags = SMEM_UNCACHED;
-	struct persist_info node;
-	struct msm_cvp_persist_list *list_node;
 	int rc = 0;
 
 	if (!inst) {
@@ -2490,7 +2469,7 @@ struct cvp_internal_buf *cvp_allocate_arp_bufs(struct msm_cvp_inst *inst,
 
 	buf->smem->flags = smem_flags;
 	rc = msm_cvp_smem_alloc(buffer_size, 1, 0, /* 0: no mapping in kernel space */
-		&(inst->core->resources), buf->smem, 0);
+		&(inst->core->resources), buf->smem, 0, "ARP");
 	if (rc) {
 		dprintk(CVP_ERR, "Failed to allocate ARP memory\n");
 		goto err_no_mem;
@@ -2502,16 +2481,6 @@ struct cvp_internal_buf *cvp_allocate_arp_bufs(struct msm_cvp_inst *inst,
 	buf->type = HFI_BUFFER_INTERNAL_PERSIST_1;
 	buf->ownership = DRIVER;
 	atomic_add(buf->size, &inst->persist_usage);
-
-	strscpy(node.feature, "Internal Scratch Buffer");
-	node.persist_size = buf->size;
-	list_node = kmalloc(sizeof(struct msm_cvp_persist_list), GFP_KERNEL);
-	if (list_node) {
-		mutex_lock(&inst->persist_list.lock);
-		list_node->info = node;
-		list_add_tail(&list_node->list, &inst->persist_list.list);
-		mutex_unlock(&inst->persist_list.lock);
-	}
 	print_persist_buffer_info(CVP_MEM, "MAP ARP buffer", buf->size,
 				inst, NULL);
 
@@ -2531,7 +2500,6 @@ fail_kzalloc:
 int cvp_release_arp_buffers(struct msm_cvp_inst *inst)
 {
 	struct msm_cvp_smem *smem;
-	struct msm_cvp_persist_list *list_node, *dummy1;
 	struct list_head *ptr = (struct list_head *)0xdead;
 	struct list_head *next = (struct list_head *)0xdead;
 	struct cvp_internal_buf *buf;
@@ -2595,15 +2563,6 @@ int cvp_release_arp_buffers(struct msm_cvp_inst *inst)
 			atomic_sub(buf->size, &inst->persist_usage);
 			print_persist_buffer_info(CVP_MEM, "FREE ARP buffer",
 						buf->size, inst, NULL);
-			mutex_lock(&inst->persist_list.lock);
-			list_for_each_entry_safe(list_node, dummy1,
-						&inst->persist_list.list, list) {
-				if (!strcmp(list_node->info.feature, "Internal Scratch Buffer")) {
-					list_del(&list_node->list);
-					kfree(list_node);
-				}
-			}
-			mutex_unlock(&inst->persist_list.lock);
 			list_del(&buf->list);
 			atomic_dec(&smem->refcount);
 			msm_cvp_smem_free(smem);
@@ -2618,7 +2577,8 @@ int cvp_release_arp_buffers(struct msm_cvp_inst *inst)
 
 int cvp_allocate_dsp_bufs(struct cvp_internal_buf *buf,
 			u32 buffer_size,
-			u32 secure_type)
+			u32 secure_type,
+			const char *buf_name)
 {
 	u32 smem_flags = SMEM_UNCACHED;
 	int rc = 0;
@@ -2653,11 +2613,12 @@ int cvp_allocate_dsp_bufs(struct cvp_internal_buf *buf,
 
 	buf->smem->flags = smem_flags;
 	rc = msm_cvp_smem_alloc(buffer_size, 1, 0,
-			&(cvp_driver->cvp_core->resources), buf->smem, 0);
+			&(cvp_driver->cvp_core->resources), buf->smem, 0, buf_name);
 	if (rc) {
 		dprintk(CVP_ERR, "Failed to allocate DSP buf\n");
 		goto err_no_mem;
 	}
+
 	buf->smem->pkt_type = buf->smem->buf_idx = 0;
 	atomic_inc(&buf->smem->refcount);
 

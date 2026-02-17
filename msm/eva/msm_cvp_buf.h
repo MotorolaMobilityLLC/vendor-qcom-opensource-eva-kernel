@@ -16,7 +16,6 @@
 #include "cvp_comm_def.h"
 
 #define MAX_FRAME_BUFFER_NUMS 40
-#define MAX_DMABUF_NUMS 64
 #define IOVA_THRESHOLD 2147483648
 #define IS_CVP_BUF_VALID(buf, smem) \
 	((buf->size <= smem->size) && \
@@ -54,17 +53,6 @@ enum cp_context_bank {
 struct msm_cvp_list {
 	struct list_head list;
 	struct mutex lock;
-};
-
-struct persist_info {
-	char feature[20];
-	uint32_t persist_size;
-};
-
-struct msm_cvp_persist_list {
-	struct list_head list;
-	struct mutex lock;
-	struct persist_info info;
 };
 
 static inline void INIT_MSM_CVP_LIST(struct msm_cvp_list *mlist)
@@ -123,6 +111,7 @@ struct cvp_dmamap_cache {
 	struct mutex lock;
 	struct rb_root rbtree;
 	unsigned int nr;
+	unsigned int max_capacity;
 };
 
 static inline void INIT_DMAMAP_CACHE(struct cvp_dmamap_cache *cache)
@@ -130,6 +119,7 @@ static inline void INIT_DMAMAP_CACHE(struct cvp_dmamap_cache *cache)
 	mutex_init(&cache->lock);
 	cache->rbtree = RB_ROOT;
 	cache->nr = 0;
+	cache->max_capacity = 128;
 }
 
 static inline void DEINIT_DMAMAP_CACHE(struct cvp_dmamap_cache *cache)
@@ -137,6 +127,7 @@ static inline void DEINIT_DMAMAP_CACHE(struct cvp_dmamap_cache *cache)
 	mutex_destroy(&cache->lock);
 	cache->rbtree = RB_ROOT;
 	cache->nr = 0;
+	cache->max_capacity = 128;
 }
 
 #define INPUT_FENCE_BITMASK 0x1
@@ -207,7 +198,8 @@ int print_smem_no_instance(u32 tag, const char *str,
 		struct msm_cvp_smem *smem);
 /*Kernel DMA buffer and IOMMU mapping functions*/
 int msm_cvp_smem_alloc(size_t size, u32 align, int map_kernel,
-			void  *res, struct msm_cvp_smem *smem, int user_access);
+			void  *res, struct msm_cvp_smem *smem, int user_access,
+			const char *buf_name);
 int msm_cvp_smem_free(struct msm_cvp_smem *smem);
 struct context_bank_info *msm_cvp_smem_get_context_bank(
 				struct msm_cvp_platform_resources *res,
@@ -277,7 +269,8 @@ void msm_cvp_print_inst_bufs(struct msm_cvp_inst *inst, bool log);
 void msm_cvp_print_frpc_bufs(struct cvp_dsp_fastrpc_driver_entry *frpc_node, u32 tag, bool raw);
 int cvp_allocate_dsp_bufs(struct cvp_internal_buf *buf,
 			u32 buffer_size,
-			u32 secure_type);
+			u32 secure_type,
+			const char *buf_name);
 int cvp_release_dsp_buffers(struct cvp_internal_buf *buf);
 void cvp_buf_map_set_vaddr(struct cvp_dma_buf_vmap *vmap, void *vaddr);
 int msm_cvp_dma_buf_vmap(struct dma_buf *dmabuf, struct cvp_dma_buf_vmap *vmap);

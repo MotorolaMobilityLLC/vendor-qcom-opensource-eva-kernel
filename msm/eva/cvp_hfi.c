@@ -723,7 +723,7 @@ static int __smem_alloc(struct iris_hfi_device *dev, struct cvp_mem_addr *mem,
 
 	dprintk(CVP_INFO, "start to alloc size: %d, flags: %d\n", size, flags);
 	alloc->flags = flags;
-	rc = msm_cvp_smem_alloc(size, align, 1, (void *)dev->res, alloc, user_access);
+	rc = msm_cvp_smem_alloc(size, align, 1, (void *)dev->res, alloc, user_access, NULL);
 	if (rc) {
 		dprintk(CVP_ERR, "Alloc failed\n");
 		rc = -ENOMEM;
@@ -2687,7 +2687,8 @@ static void __session_clean(struct cvp_hal_session *session)
 	device = session->device;
 	core = cvp_driver->cvp_core;
 	inst = (struct msm_cvp_inst *) session->session_id;
-	dprintk(CVP_SESS, "deleted the session: %pK\n", session);
+	dprintk(CVP_SESS, "deleted the session: %pK, inst %pK, sess_id 0x%x\n",
+			session, inst, inst->sess_id);
 	/*
 	 * session might have been removed from the device list in
 	 * core_release, so check and remove if it is in the list
@@ -3894,7 +3895,7 @@ static void iris_hfi_wd_work_handler(struct work_struct *work)
 	else {
 		dprintk(CVP_ERR, "Crashing the device as HW WD recovery is disable %d\n",
 				msm_cvp_hw_wd_recovery);
-		msm_cvp_bug_on(true);
+		msm_cvp_bug_on(true, false);
 	}
 }
 
@@ -4640,13 +4641,11 @@ static int __set_subcaches(struct iris_hfi_device *device)
 				dprintk(CVP_CORE, "Subcache slice id: %d size: %d\n",
 					sinfo->subcache->slice_id, sinfo->subcache->slice_size);
 				c++;
-
-				/* Will enable MPU once DV team confirms that
-				 * same slice id can be shared
-				 * sc_res[c].target_hw = HFI_SYSCACHE_TARGET_MPU;
-				 * sc_res[c].sc_id = sinfo->subcache->slice_id;
-				 * c++;
-				 */
+#ifdef CONFIG_EVA_ART
+				sc_res[c].target_hw = HFI_SYSCACHE_TARGET_MPU;
+				sc_res[c].sc_id = sinfo->subcache->slice_id;
+				c++;
+#endif
 			} else if (!strcmp("cvpfw", sinfo->name)) {
 				sc_res[c].target_hw = HFI_SYSCACHE_TARGET_EVA_CPU;
 				sc_res[c].sc_id = sinfo->subcache->slice_id;
@@ -4720,13 +4719,11 @@ static int __release_subcaches(struct iris_hfi_device *device)
 				sc_res[c].target_hw = HFI_SYSCACHE_TARGET_FDU;
 				sc_res[c].sc_id = sinfo->subcache->slice_id;
 				c++;
-
-				/* Will enable MPU once DV team confirms that
-				 * same slice id can be shared
-				 * sc_res[c].target_hw = HFI_SYSCACHE_TARGET_MPU;
-				 * sc_res[c].sc_id = sinfo->subcache->slice_id;
-				 * c++;
-				 */
+#ifdef CONFIG_EVA_ART
+				sc_res[c].target_hw = HFI_SYSCACHE_TARGET_MPU;
+				sc_res[c].sc_id = sinfo->subcache->slice_id;
+				c++;
+#endif
 			} else if (!strcmp("cvpfw", sinfo->name)) {
 				sc_res[c].target_hw = HFI_SYSCACHE_TARGET_EVA_CPU;
 				sc_res[c].sc_id = sinfo->subcache->slice_id;

@@ -377,7 +377,7 @@ exit:
 static struct cvp_dsp_fastrpc_driver_entry *pop_frpc_node_with_handle(uint32_t handle)
 {
 	struct cvp_dsp_apps *me = &gfa_cv;
-	struct cvp_dsp_fastrpc_driver_entry *frpc_node = NULL;
+	struct cvp_dsp_fastrpc_driver_entry *frpc_node = NULL, *tmp_node = NULL;
 	struct list_head *ptr = NULL, *next = NULL;
 	u32 refcount, max_count = 10;
 
@@ -394,11 +394,11 @@ search_again:
 			frpc_node = NULL;
 			break;
 		}
-		frpc_node = list_entry(ptr,
+		tmp_node = list_entry(ptr,
 			struct cvp_dsp_fastrpc_driver_entry, list);
 
-		if (frpc_node && frpc_node->handle == handle) {
-			refcount = atomic_read(&frpc_node->refcount);
+		if (tmp_node && tmp_node->handle == handle) {
+			refcount = atomic_read(&tmp_node->refcount);
 			if (refcount > 0) {
 				mutex_unlock(&me->fastrpc_driver_list.lock);
 				usleep_range(5000, 10000);
@@ -410,6 +410,7 @@ search_again:
 				}
 				goto search_again;
 			}
+			frpc_node = tmp_node;
 			list_del(&frpc_node->list);
 			break;
 		}
@@ -1356,7 +1357,7 @@ static void eva_fastrpc_driver_unregister(uint32_t handle, bool force_exit)
 					msm_cvp_smem_put_dma_buf(smem->dma_buf);
 			} else if (cbuf->ownership == DSP) {
 				int rc = cvp_release_dsp_buffers(cbuf);
-				atomic_sub(smem->size, &frpc_node->dsp_usage);
+				atomic_sub(cbuf->size, &frpc_node->dsp_usage);
 
 				if (rc)
 					dprintk(CVP_ERR,
@@ -1376,6 +1377,7 @@ static void eva_fastrpc_driver_unregister(uint32_t handle, bool force_exit)
 		eva_fastrpc_driver_release_name(frpc_node);
 		mutex_unlock(&me->driver_name_lock);
 		kfree(frpc_node);
+		frpc_node = NULL;
 	} else {
 		dprintk(CVP_WARN, "%s Fastrpc driver hdl %#x hdl %#x, f %d, session count is %d, abort unregistration\n",
 						__func__, handle, dsp2cpu_cmd->pid, (uint32_t)force_exit, frpc_node->session_cnt);
@@ -2109,6 +2111,7 @@ void __dsp_cvp_mem_alloc(struct cvp_dsp_cmd_msg *cmd)
 	struct cvp_internal_buf *buf = NULL;
 	struct cvp_dsp2cpu_cmd *dsp2cpu_cmd = &me->pending_dsp2cpu_cmd;
 	uint64_t v_dsp_addr = 0;
+	char buf_name[BUFFER_NAME_MAX_LEN];
 
 	struct fastrpc_device *frpc_device = NULL;
 	struct cvp_dsp_fastrpc_driver_entry *frpc_node = NULL;
@@ -2131,9 +2134,11 @@ void __dsp_cvp_mem_alloc(struct cvp_dsp_cmd_msg *cmd)
 	if (!buf)
 		goto fail_kzalloc_buf;
 
+	memcpy(buf_name, dsp2cpu_cmd->session_name, BUFFER_NAME_MAX_LEN);
 	rc = cvp_allocate_dsp_bufs(buf,
 			dsp2cpu_cmd->sbuf.size,
-			dsp2cpu_cmd->sbuf.type);
+			dsp2cpu_cmd->sbuf.type,
+			buf_name);
 	if (rc)
 		goto fail_allocate_dsp_buf;
 
