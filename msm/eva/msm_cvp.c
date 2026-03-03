@@ -1540,11 +1540,11 @@ stop_thread:
 	call_iris_op(device, pm_qos_update, device);
 
 exit:
-	cvp_put_inst(s);
-	CVPKERNEL_ATRACE_END("msm_cvp_session_stop");
 	pr_info_ratelimited(CVP_PID_TAG "Stop session done for session_id = %#x\n",
 			current->pid, current->tgid, "sess",
 			inst->sess_id);
+	cvp_put_inst(s);
+	CVPKERNEL_ATRACE_END("msm_cvp_session_stop");
 	return rc;
 }
 
@@ -1848,7 +1848,7 @@ int msm_cvp_set_sysprop_sess(struct msm_cvp_inst *inst,
 	return rc;
 }
 
-int msm_cvp_set_sysprop_pwr_hw(struct msm_cvp_inst *inst,
+static int msm_cvp_set_sysprop_pwr_hw(struct msm_cvp_inst *inst,
 		struct eva_kmd_sys_property *prop_array)
 {
 	struct cvp_session_prop *session_prop;
@@ -1901,7 +1901,7 @@ int msm_cvp_set_sysprop_pwr_hw(struct msm_cvp_inst *inst,
 	return rc;
 }
 
-int msm_cvp_set_sysprop_pwr_op(struct msm_cvp_inst *inst,
+static int msm_cvp_set_sysprop_pwr_op(struct msm_cvp_inst *inst,
 		struct eva_kmd_sys_property *prop_array)
 {
 	struct cvp_session_prop *session_prop;
@@ -1954,7 +1954,7 @@ int msm_cvp_set_sysprop_pwr_op(struct msm_cvp_inst *inst,
 	return rc;
 }
 
-int msm_cvp_set_sysprop_pwr_fps(struct msm_cvp_inst *inst,
+static int msm_cvp_set_sysprop_pwr_fps(struct msm_cvp_inst *inst,
 		struct eva_kmd_sys_property *prop_array)
 {
 	struct cvp_session_prop *session_prop;

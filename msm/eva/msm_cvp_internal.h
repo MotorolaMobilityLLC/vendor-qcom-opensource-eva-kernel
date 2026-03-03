@@ -337,6 +337,7 @@ struct msm_cvp_inst {
 	struct cvp_session_queue session_queue_fence;
 	struct cvp_session_event event_handler;
 	void *session;
+	void *arp_kvaddr;
 	u32 sess_id;
 	enum instance_state state;
 	struct msm_cvp_list freqs;
@@ -381,6 +382,7 @@ void msm_cvp_comm_handle_thermal_event(void);
 
 void msm_cvp_ssr_handler(struct work_struct *work);
 void msm_cvp_iova_cleanup_handler(struct work_struct *work);
+void msm_cvp_noc_handler(struct msm_cvp_core *core);
 /*
  * XXX: normally should be in msm_cvp_core.h, but that's meant for public APIs,
  * whereas this is private
