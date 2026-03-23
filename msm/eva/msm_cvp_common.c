@@ -28,10 +28,70 @@ bool trigger_smmu_fault;
 
 void msm_cvp_bug_on(bool flag, bool isdelay)
 {
+	struct msm_cvp_core *core = NULL;
+	struct msm_cvp_inst *inst = NULL;
+	struct cvp_internal_buf *buf = NULL;
+	struct dma_buf *dmabuf = NULL;
+	struct msm_cvp_smem *smem = NULL;
+	int rc = 0;
+
+	core = cvp_driver->cvp_core;
+	if (!core) {
+		dprintk(CVP_ERR, "Unable to identify core\n");
+		return;
+	}
 #ifdef USE_PRESIL
 	while (flag)
 		usleep_range(1000, 2000);
 #else
+	/*
+	 * ARP buf map is enbaled only for target testing
+	 * not during PRESIL.
+	 */
+	if (flag) {
+		list_for_each_entry(inst, &core->instances, list) {
+			mutex_lock(&inst->persistbufs.lock);
+			list_for_each_entry(buf, &inst->persistbufs.list, list) {
+				if (!buf->smem) {
+					dprintk(CVP_ERR, "Invalid buffer entry for sess_id:%d\n",
+						inst->sess_id);
+					continue;
+				}
+
+				smem = buf->smem;
+				dmabuf = buf->smem->dma_buf;
+				if (!dmabuf) {
+					dprintk(CVP_ERR, "Invalid dma_buf for sess_id:%d\n",
+						inst->sess_id);
+					continue;
+				}
+
+				if (buf->ownership == DRIVER && dmabuf->name
+					&& !memcmp(dmabuf->name, "ARP", 4)) {
+					rc = dma_buf_begin_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
+					if (rc) {
+						dprintk(CVP_ERR, "Failed to begin CPU access: %d\n",
+							rc);
+						continue;
+					}
+					msm_cvp_dma_buf_vmap(dmabuf, &smem->vmap);
+
+					if (rc || !smem->vmap.vaddr) {
+						dprintk(CVP_ERR, "Failed to map buffer: %d\n", rc);
+						dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
+						continue;
+					}
+
+					smem->kvaddr = smem->vmap.vaddr;
+					inst->arp_kvaddr = smem->vmap.vaddr;
+					dprintk(CVP_ERR, "ARP kvaddr:%pK for sess_id:0x%x\n",
+						inst->arp_kvaddr, inst->sess_id);
+				}
+			}
+			mutex_unlock(&inst->persistbufs.lock);
+		}
+	}
+
 	if (flag && isdelay) {
 		dprintk(CVP_ERR,
 			"%s: Sleeping for 50ms to get dump from UMD as recovery is disabled\n",
@@ -340,7 +400,7 @@ static void handle_sys_release_res_done(
 			SYS_MSG_INDEX(HAL_SYS_RELEASE_RESOURCE_DONE)]);
 }
 
-void change_cvp_inst_state(struct msm_cvp_inst *inst, enum instance_state state)
+static void change_cvp_inst_state(struct msm_cvp_inst *inst, enum instance_state state)
 {
 	if (!inst) {
 		dprintk(CVP_ERR, "Invalid parameter %s\n", __func__);
@@ -1328,7 +1388,7 @@ static char state_names[MSM_CVP_CORE_INVALID + 1][32] = {
 	"CORE_INVALID"
 };
 
-int msm_cvp_state_result_check(struct msm_cvp_inst *inst, int input, int state)
+static int msm_cvp_state_result_check(struct msm_cvp_inst *inst, int input, int state)
 {
 	if (input == -ETIMEDOUT) {
 		dprintk(CVP_ERR,
@@ -1570,7 +1630,7 @@ int msm_cvp_noc_error_info(struct msm_cvp_core *core)
 			core->resources.max_ssr_allowed,
 			core->smmu_fault_count);
 	ops_tbl = core->dev_ops;
-	call_hfi_op(ops_tbl, noc_error_info, ops_tbl->hfi_device_data);
+	/*call_hfi_op(ops_tbl, noc_error_info, ops_tbl->hfi_device_data);*/
 
 	if (core->smmu_fault_count >= core->resources.max_ssr_allowed) {
 		dprintk(CVP_INFO, "msm_cvp_smmu_fault_recovery %d\n",
@@ -1718,6 +1778,42 @@ send_again:
 	mutex_unlock(&core->lock);
 }
 
+void msm_cvp_noc_handler(struct msm_cvp_core *core)
+{
+	CVPKERNEL_ATRACE_BEGIN("msm_cvp_noc_handler");
+	struct iris_hfi_device *hdev;
+	struct msm_cvp_inst *inst;
+
+	if (!core) {
+		dprintk(CVP_ERR, "%s: Invalid params\n", __func__);
+		return;
+	}
+
+	mutex_lock(&core->lock);
+#ifdef CVP_SW_DBG_BUF_ENABLED
+	core->kmd_trace.kmd_debug_log.smmu_debug.smmu_fault_cnt = core->smmu_fault_count;
+#endif
+	hdev = core->dev_ops->hfi_device_data;
+	if (hdev) {
+		hdev->error = CVP_ERR_NOC_ERROR;
+		call_hfi_op(core->dev_ops, debug_hook, hdev);
+	}
+	mutex_unlock(&core->lock);
+
+	if (core->smmu_fault_count > 0) {
+		core->smmu_fault_count++;
+		return;
+	}
+	mutex_lock(&core->lock);
+	core->smmu_fault_count++;
+	list_for_each_entry(inst, &core->instances, list) {
+		cvp_print_inst(CVP_ERR, inst);
+		msm_cvp_print_inst_bufs(inst, true);
+	}
+	mutex_unlock(&core->lock);
+	CVPKERNEL_ATRACE_END("msm_cvp_noc_handler");
+}
+
 void msm_cvp_comm_generate_sys_error(struct msm_cvp_inst *inst)
 {
 	struct msm_cvp_core *core;
@@ -1814,7 +1910,8 @@ int cvp_comm_set_arp_buffers(struct msm_cvp_inst *inst)
 		dprintk(CVP_ERR, "%s invalid parameters\n", __func__);
 		return -EINVAL;
 	}
-
+	/* by default, ARP KVADDR initializing with NULL */
+	inst->arp_kvaddr = NULL;
 	if (hfi_ver == 1)
 		buf = cvp_allocate_arp_bufs(inst, ARP_BUF_SIZE);
 	else {
@@ -1837,7 +1934,8 @@ int cvp_comm_set_arp_buffers(struct msm_cvp_inst *inst)
 			return -EINVAL;
 		}
 
-		buf = cvp_allocate_arp_bufs(inst, ALIGN(ARP_CHUNK_SIZE, SZ_4K) * pkt_concurrency);
+		buf = cvp_allocate_arp_bufs(inst,
+				ALIGN(ARP_CHUNK_SIZE, PAGE_SIZE) * pkt_concurrency);
 	}
 
 	if (!buf) {

@@ -318,7 +318,7 @@ static struct msm_cvp_common_data sm8750_common_data[] = {
 	{
 		.key = "qcom,hw-resp-timeout",
 #ifdef USE_PRESIL
-		.value = 15000000,
+		.value = 180000,
 #else
 		.value = 2000,
 #endif
@@ -373,7 +373,7 @@ static struct msm_cvp_common_data sm8735_common_data[] = {
 	{
 		.key = "qcom,hw-resp-timeout",
 #ifdef USE_PRESIL
-		.value = 15000000,
+		.value = 180000,
 #else
 		.value = 2000,
 #endif
@@ -442,7 +442,7 @@ static struct msm_cvp_common_data sm8850_common_data[] = {
 	{
 		.key = "qcom,hw-resp-timeout",
 #ifdef USE_PRESIL
-		.value = 15000000,
+		.value = 180000,
 #else
 		.value = 2000,
 #endif
@@ -497,7 +497,7 @@ static struct msm_cvp_common_data sm8845_common_data[] = {
 	{
 		.key = "qcom,hw-resp-timeout",
 #ifdef USE_PRESIL
-		.value = 15000000,
+		.value = 180000,
 #else
 		.value = 2000,
 #endif
@@ -576,6 +576,69 @@ static struct msm_cvp_common_data sm8975_common_data[] = {
 	{
 		.key = "qcom,dsp-enabled",
 		.value = 1,
+	}
+};
+
+static struct msm_cvp_common_data sm8950_common_data[] = {
+	{
+		.key = "qcom,pm-qos-latency-us",
+		.value = 50,
+	},
+	{
+		.key = "qcom,sw-power-collapse",
+#ifdef USE_PRESIL
+		.value = 0,
+#else
+		.value = 1,
+#endif
+	},
+	{
+		.key = "qcom,domain-attr-non-fatal-faults",
+		.value = 0,
+	},
+	{
+		.key = "qcom,max-secure-instances",
+		.value = 2,
+	},
+	{
+		.key = "qcom,max-supported-instances",
+		.value = 32,
+	},
+	{
+		.key = "qcom,max-ssr-allowed",
+		.value = 1,
+	},
+	{
+		.key = "qcom,power-collapse-delay",
+		.value = 3000,
+	},
+	{
+		.key = "qcom,hw-resp-timeout",
+#ifdef USE_PRESIL
+		.value = 60000,
+#else
+		.value = 2000,
+#endif
+	},
+	{
+		.key = "qcom,dsp-resp-timeout",
+		.value = 1000,
+	},
+	{
+		.key = "qcom,debug-timeout",
+		.value = 0,
+	},
+	{
+		.key = "qcom,dsp-enabled",
+		.value = 1,
+	},
+	{
+		.key = "qcom,qos_noc_urgency_low_a_bitmask",
+		.value = 0x30,
+	},
+	{
+		.key = "qcom,qos_noc_urgency_low_b_bitmask",
+		.value = 0x3,
 	}
 };
 
@@ -744,6 +807,20 @@ static struct msm_cvp_platform_data sm8975_data = {
 	.hal_version = HAWI_HAL_VER,
 };
 
+static struct msm_cvp_platform_data sm8950_data = {
+	.common_data = sm8950_common_data,
+	.common_data_length = ARRAY_SIZE(sm8950_common_data),
+	.sku_version = 0,
+	.vpu_ver = VPU_VERSION_5,
+	.ubwc_config = kona_ubwc_data,	/*Reuse Kona setting*/
+	.noc_qos = &pakala_noc_qos,
+	.vm_id = 1,
+	.cvp_hfi = cvp_hfi_defs_v2,
+	.cvp_hfi_msg = cvp_hfi_msg_defs_v2,
+	.hfi_ver = 2,
+	.hal_version = HAWI_HAL_VER,
+};
+
 static const struct of_device_id msm_cvp_dt_match[] = {
 	{
 		.compatible = "qcom,waipio-cvp",
@@ -780,6 +857,10 @@ static const struct of_device_id msm_cvp_dt_match[] = {
 	{
 		.compatible = "qcom,art-cvp",
 		.data = &sm8975_data,
+	},
+	{
+		.compatible = "qcom,pebble-cvp",
+		.data = &sm8950_data,
 	},
 	{},
 };
@@ -2439,6 +2520,19 @@ int get_pkt_index_from_type(u32 pkt_type)
 	}
 
 	return -EINVAL;
+}
+
+bool is_config_pkt(struct cvp_hal_session_cmd_pkt *hdr)
+{
+	int pkt_idx;
+
+	pkt_idx = get_pkt_index(hdr);
+	if (pkt_idx < 0) {
+		dprintk(CVP_ERR, "%s incorrect packet type %x\n", __func__,
+				hdr->packet_type);
+		return false;
+	}
+	return cvp_hfi_defs[pkt_idx].is_config_pkt;
 }
 
 const char *get_pkt_name_from_type(u32 pkt_type)

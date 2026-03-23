@@ -9,7 +9,7 @@
 
 extern struct cvp_hal_ops hal_ops;
 
-int iris_pm_qos_aggregate_hawi(struct iris_hfi_device *device)
+static int iris_pm_qos_aggregate_hawi(struct iris_hfi_device *device)
 {
 	struct iris_hfi_device *dev = NULL;
 	struct msm_cvp_core *core = NULL;
@@ -68,14 +68,15 @@ int iris_pm_qos_aggregate_hawi(struct iris_hfi_device *device)
  *		( ~VPU_CPU_CS_X2RPMh[0] & ~( xtss_sw_reset | PWaitMode ) ) ;
  */
 
-void __check_tensilica_in_reset_hawi(struct iris_hfi_device *device)
+static void __check_tensilica_in_reset_hawi(struct iris_hfi_device *device)
 {
 	u32 xtss_reset_ro = 1;
 
 	dprintk(CVP_WARN, "tensilica xtss_reset_ro %#x\n", xtss_reset_ro);
 }
 
-static void __enter_cpu_noc_lpi(struct iris_hfi_device *device)
+static void __enter_cpu_noc_lpi(struct iris_hfi_device *device,
+				enum enter_noc_lpi_caller caller)
 {
 	u32 lpi_status, count = 0, max_count = 2000;
 
@@ -86,8 +87,8 @@ static void __enter_cpu_noc_lpi(struct iris_hfi_device *device)
 	while (count < max_count) {
 		lpi_status =
 		    __read_register(device, CVP_WRAPPER_CPU_NOC_LPI_STATUS);
-		if ((lpi_status & BIT(1)) ||
-		    ((lpi_status & BIT(2)) && (!(lpi_status & BIT(0))))) {
+		if (((lpi_status & BIT(1)) || (lpi_status & BIT(2))) &&
+			(!(lpi_status & BIT(0)))) {
 			__write_register(device,
 					 CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x0);
 			usleep_range(10, 20);
@@ -123,12 +124,15 @@ static void __enter_cpu_noc_lpi(struct iris_hfi_device *device)
 		pc_ready = __read_register(device, CVP_CTRL_STATUS);
 
 		dprintk(CVP_WARN,
-			"%s, CPU NOC not in qaccept status %x %x %x\n",
-			__func__, lpi_status, wfi_status, pc_ready);
+			"%s - %d, CPU Noc is not in LPI: %x %x %x\n",
+			__func__, caller, lpi_status, wfi_status, pc_ready);
 
 		/* Added for debug info purpose, not part of HPG */
 		call_iris_op(device, print_sbm_regs, device);
-	}
+	} else
+		dprintk(CVP_INFO,
+			"%s, CPU Noc is in LPI: lpi_status %x (count %d)\n",
+			__func__, lpi_status, count);
 }
 
 static void __power_off_core_noc_hawi(struct iris_hfi_device *device)
@@ -138,7 +142,8 @@ static void __power_off_core_noc_hawi(struct iris_hfi_device *device)
 	__disable_gdsc(device, "core_noc_cx_pd");
 }
 
-static void __enter_video_ctl_noc_lpi(struct iris_hfi_device *device)
+static void __enter_video_ctl_noc_lpi(struct iris_hfi_device *device,
+					enum enter_noc_lpi_caller caller)
 {
 	u32 lpi_status, count = 0, max_count = 2000;
 
@@ -151,8 +156,8 @@ static void __enter_video_ctl_noc_lpi(struct iris_hfi_device *device)
 		/* Reading the LPI status */
 		lpi_status = __read_register(
 		    device, CVP_AON_WRAPPER_CVP_VIDEO_CTL_NOC_LPI_STATUS);
-		if ((lpi_status & BIT(1)) ||
-		    ((lpi_status & BIT(2)) && (!(lpi_status & BIT(0))))) {
+		if (((lpi_status & BIT(1)) || (lpi_status & BIT(2))) &&
+			(!(lpi_status & BIT(0)))) {
 			__write_register(
 			    device,
 			    CVP_AON_WRAPPER_CVP_VIDEO_CTL_NOC_LPI_CONTROL, 0x0);
@@ -185,17 +190,25 @@ static void __enter_video_ctl_noc_lpi(struct iris_hfi_device *device)
 	__write_register(device, CVP_AON_WRAPPER_CVP_VIDEO_CTL_NOC_LPI_CONTROL,
 			 0x0);
 	if (count == max_count) {
-		dprintk(
-		    CVP_WARN,
-		    "%s, CVP_VIDEO_CTL NOC not in qaccept status %x %x %x\n",
-		    __func__, lpi_status);
+		dprintk(CVP_WARN,
+			"%s - %d, CVP_VIDEO_CTL Noc is not in LPI: lpi_status %x\n",
+			__func__, caller, lpi_status);
 
 		/* Added for debug info purpose, not part of HPG */
 		call_iris_op(device, print_sbm_regs, device);
-	}
+	} else
+		dprintk(CVP_INFO, "%s, CVP_VIDEO_CTL Noc is in LPI: lpi_status %x (count %d)\n",
+			__func__, lpi_status, count);
 }
 
-void setup_dsp_uc_memmap_vpu5_hawi(struct iris_hfi_device *device)
+void __noc_lpi_hawi(struct iris_hfi_device *device,
+				enum enter_noc_lpi_caller caller)
+{
+	__enter_cpu_noc_lpi(device, caller);
+	__enter_video_ctl_noc_lpi(device, caller);
+}
+
+static void setup_dsp_uc_memmap_vpu5_hawi(struct iris_hfi_device *device)
 {
 	/* initialize DSP QTBL & UCREGION with CPU queues */
 #ifdef USE_PRESIL42
@@ -210,7 +223,7 @@ void setup_dsp_uc_memmap_vpu5_hawi(struct iris_hfi_device *device)
 			 device->dsp_iface_q_table.mem_data.size);
 }
 
-void interrupt_init_iris2_hawi(struct iris_hfi_device *device)
+static void interrupt_init_iris2_hawi(struct iris_hfi_device *device)
 {
 	u32 mask_val = 0;
 
@@ -231,7 +244,7 @@ void interrupt_init_iris2_hawi(struct iris_hfi_device *device)
 		CVP_SS_IRQ_MASK, mask_val);
 }
 
-int __check_ctl_power_on_hawi(struct iris_hfi_device *device)
+static int __check_ctl_power_on_hawi(struct iris_hfi_device *device)
 {
 	u32 reg;
 
@@ -250,7 +263,7 @@ int __check_ctl_power_on_hawi(struct iris_hfi_device *device)
 	return 0;
 }
 
-int __check_core_power_on_hawi(struct iris_hfi_device *device)
+static int __check_core_power_on_hawi(struct iris_hfi_device *device)
 {
 	u32 reg;
 
@@ -323,7 +336,7 @@ static void __controller_fallback_mode(struct iris_hfi_device *device)
 
 }
 
-int __power_on_controller_hawi(struct iris_hfi_device *device)
+static int __power_on_controller_hawi(struct iris_hfi_device *device)
 {
 	int rc = 0;
 
@@ -401,7 +414,7 @@ fail_reset_sleep:
 	return rc;
 }
 
-int __power_on_core_hawi(struct iris_hfi_device *device)
+static int __power_on_core_hawi(struct iris_hfi_device *device)
 {
 	int rc = 0;
 
@@ -456,7 +469,7 @@ fail_enable_core_noc_parent_gdsc:
 	return rc;
 }
 
-int __power_off_core_hawi(struct iris_hfi_device *device)
+static int __power_off_core_hawi(struct iris_hfi_device *device)
 {
 	u32 config, value = 0, count = 0;
 	u32 max_count = 10;
@@ -475,9 +488,10 @@ int __power_off_core_hawi(struct iris_hfi_device *device)
 				value);
 			call_iris_op(device, print_sbm_regs, device);
 		}
-		__disable_gdsc(device, "core_pd");
-		__disable_gdsc(device, "core_noc_mm_pd");
+
 		__disable_gdsc(device, "core_noc_cx_pd");
+		__disable_gdsc(device, "core_noc_mm_pd");
+		__disable_gdsc(device, "core_pd");
 		msm_cvp_disable_unprepare_clk(device, "core_clk");
 		return 0;
 	} else if (!(value & 0x2) && msm_cvp_fw_low_power_mode) {
@@ -485,9 +499,9 @@ int __power_off_core_hawi(struct iris_hfi_device *device)
 		 * HW_CONTROL PC disabled, then core is powered on for
 		 * CVP NoC access
 		 */
-		__disable_gdsc(device, "core_pd");
-		__disable_gdsc(device, "core_noc_mm_pd");
 		__disable_gdsc(device, "core_noc_cx_pd");
+		__disable_gdsc(device, "core_noc_mm_pd");
+		__disable_gdsc(device, "core_pd");
 		msm_cvp_disable_unprepare_clk(device, "core_clk");
 		return 0;
 	}
@@ -584,7 +598,7 @@ advance:
 	return 0;
 }
 
-int __power_off_controller_hawi(struct iris_hfi_device *device)
+static int __power_off_controller_hawi(struct iris_hfi_device *device)
 {
 	u32 lpi_status, count = 0, max_count = 1000;
 	u32 lpi_control;
@@ -596,12 +610,12 @@ int __power_off_controller_hawi(struct iris_hfi_device *device)
 	/*
 	 * HPG Section 3.7 Step 5-8
 	 */
-	__enter_cpu_noc_lpi(device);
+	__enter_cpu_noc_lpi(device, POWER_OFF_CNTRL);
 
 	/*
 	 * HPG Section 3.7 Step 9-12
 	 */
-	__enter_video_ctl_noc_lpi(device);
+	__enter_video_ctl_noc_lpi(device, POWER_OFF_CNTRL);
 
 	/* HPG Section 3.7 Step 13 */
 	__write_register(device, CVP_WRAPPER_DEBUG_BRIDGE_LPI_CONTROL, 0x0);
@@ -689,7 +703,7 @@ int __power_off_controller_hawi(struct iris_hfi_device *device)
 	return 0;
 }
 
-void __print_sidebandmanager_regs_hawi(struct iris_hfi_device *device)
+static void __print_sidebandmanager_regs_hawi(struct iris_hfi_device *device)
 {
 	u32 sbm_ln0_low, axi_cbcr, val;
 	u32 main_sbm_ln0_low = 0xdeadbeef, main_sbm_ln0_high = 0xdeadbeef;
@@ -771,12 +785,17 @@ static int gdsc_set_check(struct iris_hfi_device *device, bool check_reg_status,
 {
 	int rc = 0, loop = 10;
 	u32 reg_gdsc;
+	char *power_status;
+	u32 power_mask;
+
+	power_status = dest ? "power on" : "power off";
+	power_mask = dest ? 0x1 : 0x0;
 
 	rc = switch_core_gdsc_mode(device, dest, gdsc_name);
 	if (rc) {
 		dprintk(CVP_WARN,
-			"HW CTL Vote failed for %s gdsc:%d\n",
-			gdsc_name, rc);
+			"%s Vote failed for %s gdsc:%d\n",
+			dest, gdsc_name, rc);
 		return rc;
 	}
 
@@ -788,7 +807,7 @@ static int gdsc_set_check(struct iris_hfi_device *device, bool check_reg_status,
 reg_status:
 	while (loop) {
 		reg_gdsc = __read_register(device, reg_name);
-		if (reg_gdsc & 0x80000000) {
+		if ((reg_gdsc >> 31) == power_mask) {
 			usleep_range(100, 200);
 			loop--;
 		} else
@@ -796,7 +815,7 @@ reg_status:
 	}
 
 	if (!loop) {
-		dprintk(CVP_ERR, "fail to power off CORE/CORE NOC during resume\n");
+		dprintk(CVP_ERR, "fail to %s CORE/CORE NOC during resume\n", power_status);
 		return -EINVAL;
 	}
 
@@ -809,13 +828,24 @@ static int switch_all_core_gdsc(struct iris_hfi_device *device, bool check_reg_s
 	int rc = 0;
 	int i = 0;
 	u32 num_of_gdsc = 3;
-	u32 reg_gdsc[] = { CVP_CC_MVS0_GDSCR, CVP_CC_MM_INT_GDSCR, CVP_CC_AXI0_CX_INT_GDSCR };
-	static const char *const gdsc_name[] = { "core_pd", "core_noc_mm_pd", "core_noc_cx_pd" };
+	u32 reg_gdsc_hw_ctl[] = { CVP_CC_MVS0_GDSCR, CVP_CC_MM_INT_GDSCR,
+		CVP_CC_AXI0_CX_INT_GDSCR };
+	static const char *const gdsc_name_hw_ctl[] = { "core_pd", "core_noc_mm_pd",
+		"core_noc_cx_pd" };
+	u32 reg_gdsc_sw_ctl[] = { CVP_CC_AXI0_CX_INT_GDSCR, CVP_CC_MM_INT_GDSCR,
+		CVP_CC_MVS0_GDSCR };
+	static const char *const gdsc_name_sw_ctl[] = { "core_noc_cx_pd", "core_noc_mm_pd",
+		"core_pd"};
 	enum core_gdsc_dest default_gdsc_mode = TO_SW_CTRL;
 
 	if (device->res->gdsc_framework_type) {
 		for (i = 0; i < num_of_gdsc; i++) {
-			rc = gdsc_set_check(device, true, reg_gdsc[i], gdsc_name[i], dest);
+			if (dest == TO_HW_CTRL)
+				rc = gdsc_set_check(device, check_reg_status,
+					reg_gdsc_hw_ctl[i], gdsc_name_hw_ctl[i], dest);
+			else
+				rc = gdsc_set_check(device, check_reg_status,
+					reg_gdsc_sw_ctl[i], gdsc_name_sw_ctl[i], dest);
 			if (rc)
 				goto revert_switch;
 		}
@@ -830,7 +860,7 @@ revert_switch:
 	dprintk(CVP_WARN, "Switching GDSC Failed, Reverting back to default mode\n");
 	while (i > 0) {
 		i--;
-		rc = gdsc_set_check(device, false, reg_gdsc[i], gdsc_name[i],
+		rc = gdsc_set_check(device, false, reg_gdsc_hw_ctl[i], gdsc_name_hw_ctl[i],
 			default_gdsc_mode);
 		if (rc)
 			dprintk(CVP_WARN, "Switching GDSC Failed to default mode\n");
@@ -838,7 +868,7 @@ revert_switch:
 	return -EINVAL;
 }
 
-int __enable_hw_power_collapse_hawi(struct iris_hfi_device *device)
+static int __enable_hw_power_collapse_hawi(struct iris_hfi_device *device)
 {
 	int rc = 0;
 
@@ -857,7 +887,7 @@ int __enable_hw_power_collapse_hawi(struct iris_hfi_device *device)
 	return rc;
 }
 
-int __set_registers_hawi(struct iris_hfi_device *device)
+static int __set_registers_hawi(struct iris_hfi_device *device)
 {
 	struct msm_cvp_core *core;
 	struct msm_cvp_platform_data *pdata;
@@ -881,6 +911,13 @@ int __set_registers_hawi(struct iris_hfi_device *device)
 		dprintk(CVP_REG, "write_reg offset=%x, val=%x\n",
 			reg_set->reg_tbl[i].reg, reg_set->reg_tbl[i].value);
 	}
+
+	val = __read_register(device, CVP_VIDEO_B_NOC_A_QOSGEN_MAINCTL_LOW);
+	__write_register(device, CVP_VIDEO_B_NOC_A_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
+	val = __read_register(device, CVP_VIDEO_B_NOC_B_QOSGEN_MAINCTL_LOW);
+	__write_register(device, CVP_VIDEO_B_NOC_B_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
+	val = __read_register(device, CVP_VIDEO_B_NOC_C_QOSGEN_MAINCTL_LOW);
+	__write_register(device, CVP_VIDEO_B_NOC_C_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
 
 	if (arcg) {
 		__write_register(device, CVP_NOC_RCGCONTROLLER_HYSTERESIS_LOW, 0xff);
@@ -937,13 +974,6 @@ int __set_registers_hawi(struct iris_hfi_device *device)
 	__write_register(device, CVP_NOC_C_SAFELUT_LOW,
 			 pdata->noc_qos->safelut_low);
 
-	val = __read_register(device, CVP_VIDEO_B_NOC_A_QOSGEN_MAINCTL_LOW);
-	__write_register(device, CVP_VIDEO_B_NOC_A_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
-	val = __read_register(device, CVP_VIDEO_B_NOC_B_QOSGEN_MAINCTL_LOW);
-	__write_register(device, CVP_VIDEO_B_NOC_B_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
-	val = __read_register(device, CVP_VIDEO_B_NOC_C_QOSGEN_MAINCTL_LOW);
-	__write_register(device, CVP_VIDEO_B_NOC_C_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
-
 	/* Below registers write moved from FW to SW to enable UBWC */
 	__write_register(device, CVP_NOC_A_NIU_DECCTL_LOW, 0x1);
 	__write_register(device, CVP_NOC_A_NIU_ENCCTL_LOW, 0x1);
@@ -956,7 +986,7 @@ int __set_registers_hawi(struct iris_hfi_device *device)
 	return 0;
 }
 
-void __print_reg_details_errlog3_low_hawi(u32 val)
+static void __print_reg_details_errlog3_low_hawi(u32 val)
 {
 	u32 mid, sid;
 
@@ -968,7 +998,44 @@ void __print_reg_details_errlog3_low_hawi(u32 val)
 		sid);
 }
 
-void __dump_noc_regs_hawi(struct iris_hfi_device *device)
+static void __clear_pd_noc_req(struct iris_hfi_device *device)
+{
+	u32 val = 0, count = 0, max_count = 10;
+	u32 lpi_status;
+
+	val = __read_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL);
+	val = val & (~0x01);
+	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, val);
+
+	while (count < max_count) {
+		lpi_status = __read_register(device,
+			CVP_WRAPPER_CVP_NOC_CX_LPI_STATUS);
+		if ((lpi_status & 0x1) == 0x0)
+			break;
+		count++;
+	}
+
+	dprintk(CVP_ERR, "%s, CVP_NOC_CX Noc: lpi_status %x (count %d)\n",
+		__func__, lpi_status, count);
+
+	val = __read_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL);
+	val = val & (~0x01);
+	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, val);
+
+	count = 0;
+
+	while (count < max_count) {
+		lpi_status = __read_register(device, CVP_WRAPPER_CVP_NOC_LPI_STATUS);
+		if ((lpi_status & 0x1) == 0x0)
+			break;
+		count++;
+	}
+
+	dprintk(CVP_ERR, "%s, CVP_NOC_MM Noc: lpi_status %x (count %d)\n",
+		__func__, lpi_status, count);
+}
+
+static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 {
 	#ifndef USE_PRESIL42
 	u32 val = 0, config;
@@ -977,7 +1044,7 @@ void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 
 	if (msm_cvp_fw_low_power_mode) {
 		if (device->res->gdsc_framework_type) {
-			rc = switch_all_core_gdsc(device, false, TO_SW_CTRL);
+			rc = switch_all_core_gdsc(device, true, TO_SW_CTRL);
 		} else {
 			iris_hfi_for_each_regulator(device, rinfo) {
 				if (strcmp(rinfo->name, "cvp-core"))
@@ -991,8 +1058,29 @@ void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 			    "%s, Failed to acquire core gdsc control to SW\n",
 			    __func__);
 	}
+
+	__clear_pd_noc_req(device);
+
 	val = __read_register(device, CVP_CC_MVS0_GDSCR);
 	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_GDSCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MM_INT_GDSCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MM_INT_GDSCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_AXI0_CX_INT_GDSCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_AXI0_CX_INT_GDSCR: 0x%x", __func__, val);
+
+	val = __read_register(device, CVP_CC_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_SLEEP_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_SLEEP_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_AHB_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_AHB_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_DBGCH_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_DBGCH_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MVS0C_FREERUN_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_FREERUN_CBCR: 0x%x", __func__, val);
+
 	config = __read_register(device, CVP_WRAPPER_CORE_CLOCK_CONFIG);
 	dprintk(CVP_ERR, "%s, CVP_WRAPPER_CORE_CLOCK_CONFIG: 0x%x", __func__,
 		config);
@@ -1033,6 +1121,28 @@ void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 	    __read_register(device, CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN2_LOW);
 	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN2_LOW: 0x%x",
 		val);
+
+	dprintk(CVP_ERR, "Dumping CPU NoC registers\n");
+	val = __read_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_MAINCTL_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRVLD_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRVLD_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_HIGH_OFFS: 0x%x", val);
 
 	dprintk(CVP_ERR, "Dumping Core NoC registers\n");
 	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_LOW_OFFS);
@@ -1086,7 +1196,7 @@ void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 #endif
 }
 
-void __noc_error_info_iris2_hawi(struct iris_hfi_device *device)
+static void __noc_error_info_iris2_hawi(struct iris_hfi_device *device)
 {
 	struct msm_cvp_core *core;
 	struct cvp_noc_log *noc_log;
@@ -1108,9 +1218,10 @@ void __noc_error_info_iris2_hawi(struct iris_hfi_device *device)
 	noc_log->used = 1;
 	rc = 0;
 
-	__disable_hw_power_collapse(device, "core_pd");
-	__disable_hw_power_collapse(device, "core_noc_mm_pd");
 	__disable_hw_power_collapse(device, "core_noc_cx_pd");
+	__disable_hw_power_collapse(device, "core_noc_mm_pd");
+	__disable_hw_power_collapse(device, "core_pd");
+
 
 	val = call_iris_op(device, check_core_power_on, device);
 	regi =
@@ -1226,5 +1337,6 @@ int set_hawi_hal_functions(void)
 	hal_ops.dump_noc_regs = __dump_noc_regs_hawi;
 	hal_ops.check_tensilica_in_reset = __check_tensilica_in_reset_hawi;
 	hal_ops.pm_qos_update = iris_pm_qos_aggregate_hawi;
+	hal_ops.noc_lpi = __noc_lpi_hawi;
 	return 0;
 }

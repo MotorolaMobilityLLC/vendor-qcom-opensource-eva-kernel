@@ -16,7 +16,11 @@
 #include "cvp_comm_def.h"
 
 #define MAX_FRAME_BUFFER_NUMS 40
+#ifdef USE_PRESIL42
+#define IOVA_THRESHOLD 0x30000000
+#else
 #define IOVA_THRESHOLD 2147483648
+#endif
 #define IS_CVP_BUF_VALID(buf, smem) \
 	((buf->size <= smem->size) && \
 	(buf->size <= smem->size - buf->offset))
@@ -90,6 +94,7 @@ struct msm_cvp_smem {
 	atomic_t refcount;
 	struct dma_buf *dma_buf;
 	void *kvaddr;
+	struct cvp_dma_buf_vmap vmap;
 	u32 device_addr;
 	dma_addr_t dma_handle;
 	u32 size;
@@ -236,10 +241,6 @@ int msm_cvp_map_buf_dsp_new(struct msm_cvp_inst *inst,
 			uint32_t *iova);
 int msm_cvp_unmap_buf_dsp_new(struct msm_cvp_inst *inst,
 			struct eva_kmd_buffer *buf);
-int msm_cvp_map_buf_wncc(struct msm_cvp_inst* inst,
-			struct eva_kmd_buffer* buf);
-int msm_cvp_unmap_buf_wncc(struct msm_cvp_inst* inst,
-			struct eva_kmd_buffer* buf);
 int msm_cvp_proc_oob(struct msm_cvp_inst* inst,
 			struct eva_kmd_hfi_packet* in_pkt);
 void msm_cvp_cache_operations(struct msm_cvp_smem *smem,
