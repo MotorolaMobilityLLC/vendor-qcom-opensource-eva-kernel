@@ -72,6 +72,9 @@ static bool msm_cvp_check_for_inst_overload(struct msm_cvp_core *core, u32 *inst
 
 	mutex_lock(&core->lock);
 	list_for_each_entry(inst, &core->instances, list) {
+		/* Check here to not increment if inst is a daemon */
+		if (inst->is_daemon)
+			continue;
 		(*instance_count)++;
 		/* This flag is not updated yet for the current instance */
 		if (inst->flags & CVP_SECURE)
@@ -219,6 +222,7 @@ struct msm_cvp_inst *msm_cvp_open(int session_type, struct task_struct *task)
 	inst->clk_data.sys_cache_bw = 0;
 	inst->clk_data.bitrate = 0;
 	inst->pm_qos_latency = core->resources.pm_qos.latency_us;
+	inst->is_daemon = false;
 
 	for (i = SESSION_MSG_INDEX(SESSION_MSG_START);
 		i <= SESSION_MSG_INDEX(SESSION_MSG_END); i++) {
@@ -375,6 +379,8 @@ err_timeout:
 int msm_cvp_destroy(struct msm_cvp_inst *inst)
 {
 	struct msm_cvp_core *core;
+	struct daemon_error_entry *entry, *tmp;
+	unsigned long flags = 0;
 
 	if (!inst || !inst->core) {
 		dprintk(CVP_ERR, "%s: invalid params\n", __func__);
@@ -382,6 +388,19 @@ int msm_cvp_destroy(struct msm_cvp_inst *inst)
 	}
 
 	core = inst->core;
+
+	/* Clean up any pending error queue entries for this instance */
+	spin_lock_irqsave(&core->daemon_error_queue_lock, flags);
+	list_for_each_entry_safe(entry, tmp, &core->daemon_error_queue, node) {
+		if (entry->inst == inst) {
+			list_del_init(&entry->node);
+			dprintk(CVP_SESS, "Removed inst %pK from daemon error queue\n", inst);
+			/* Release the kref we took when queuing */
+			cvp_put_inst(entry->inst);
+			kfree(entry);
+		}
+	}
+	spin_unlock_irqrestore(&core->daemon_error_queue_lock, flags);
 
 	if (inst->session_type == MSM_CVP_DSP) {
 		cvp_dsp_del_sess(inst->dsp_handle, inst);
@@ -410,6 +429,10 @@ int msm_cvp_destroy(struct msm_cvp_inst *inst)
 	/* inst->list lives in core->instances */
 	list_del(&inst->list);
 	atomic_dec(&nr_insts);
+	if (inst->is_daemon) {
+		core->daemon_available = false;
+		dprintk(CVP_SESS, "Daemon inst %pK destroyed\n", inst);
+	}
 	mutex_unlock(&core->clk_lock);
 	mutex_unlock(&core->lock);
 
@@ -462,6 +485,12 @@ int msm_cvp_close(void *instance)
 		"to close instance: %pK session_id = %#x type %d state %d\n",
 		current->pid, current->tgid, inst->proc_name, inst, inst->sess_id,
 		inst->session_type, inst->state);
+
+	if (inst->is_daemon) {
+		dprintk(CVP_SESS, "%s: daemon inst %pK, skipping HFI teardown\n",
+			__func__, inst);
+		goto exit;
+	}
 
 	if (inst->session == 0) {
 		if (inst->state >= MSM_CVP_CORE_INIT_DONE &&

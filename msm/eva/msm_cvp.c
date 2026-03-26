@@ -1120,6 +1120,11 @@ int msm_cvp_session_create(struct msm_cvp_inst *inst)
 	if (!inst || !inst->core)
 		return -EINVAL;
 
+	if (inst->is_daemon) {
+		dprintk(CVP_ERR, "Daemon instances cannot create sessions\n");
+		return -EINVAL;
+	}
+
 	if (inst->state >= MSM_CVP_CLOSE_DONE)
 		return -ECONNRESET;
 
@@ -1615,6 +1620,7 @@ static int msm_cvp_get_sysprop(struct msm_cvp_inst *inst,
 	struct cvp_hfi_ops *ops_tbl;
 	struct iris_hfi_device *hfi;
 	struct cvp_session_prop *session_prop;
+	struct msm_cvp_core *core;
 	int i, rc = 0;
 #ifdef CVP_SW_DBG_BUF_ENABLED
 	int inst_idx = 0;
@@ -1627,6 +1633,7 @@ static int msm_cvp_get_sysprop(struct msm_cvp_inst *inst,
 		return -EINVAL;
 	}
 
+	core = inst->core;
 	ops_tbl = inst->core->dev_ops;
 	hfi = ops_tbl->hfi_device_data;
 
@@ -1689,7 +1696,81 @@ static int msm_cvp_get_sysprop(struct msm_cvp_inst *inst,
 #endif
 		case EVA_KMD_PROP_SESSION_STATE:
 		{
-			props->prop_data[i].data = inst->session_error_code;
+			/* Check if this is a daemon instance */
+			if (inst->is_daemon) {
+				struct daemon_error_entry *entry;
+				struct daemon_error_entry *tmp;
+				struct msm_cvp_inst *error_inst = NULL;
+				unsigned long flags = 0;
+				unsigned long event_flags = 0;
+				int remaining_queue_count = 0;
+
+				/* Daemon: dequeue next errored session from queue */
+				spin_lock_irqsave(&core->daemon_error_queue_lock, flags);
+
+				if (list_empty(&core->daemon_error_queue)) {
+					/* No errors in queue - clear the daemon event */
+					spin_unlock_irqrestore(
+						&core->daemon_error_queue_lock, flags);
+					spin_lock_irqsave(
+						&core->daemon_event_handler.lock,
+						event_flags);
+					core->daemon_event_handler.event = CVP_NO_EVENT;
+					spin_unlock_irqrestore(
+						&core->daemon_event_handler.lock,
+						event_flags);
+					/* Indicate no error available */
+					props->prop_data[i].data = 0;
+					dprintk(CVP_SESS,
+						"Daemon: no errors in queue, event cleared\n");
+				} else {
+					/* Dequeue first error entry */
+					entry = list_first_entry(&core->daemon_error_queue,
+								 struct daemon_error_entry,
+								 node);
+					error_inst = entry->inst;
+					list_del_init(&entry->node);
+					list_for_each_entry(tmp, &core->daemon_error_queue, node)
+						remaining_queue_count++;
+
+					/* If queue is now empty, clear the daemon event */
+					if (list_empty(&core->daemon_error_queue)) {
+						spin_unlock_irqrestore(
+							&core->daemon_error_queue_lock, flags);
+						spin_lock_irqsave(
+							&core->daemon_event_handler.lock,
+							event_flags);
+						core->daemon_event_handler.event = CVP_NO_EVENT;
+						spin_unlock_irqrestore(
+							&core->daemon_event_handler.lock,
+							event_flags);
+						dprintk(CVP_SESS,
+							"Daemon: queue now empty, event cleared\n");
+					} else {
+						spin_unlock_irqrestore(
+							&core->daemon_error_queue_lock, flags);
+						dprintk(CVP_SESS,
+							"Daemon: more errors queued, event set\n");
+					}
+
+					/* Return the errored session's error code */
+					props->prop_data[i].data = error_inst->session_error_code;
+					dprintk(CVP_SESS,
+						"Daemon dequeued error: sess %#x code %u queue_count %d\n",
+						error_inst->sess_id,
+						error_inst->session_error_code,
+						remaining_queue_count);
+
+					/* Release the kref we took when queuing */
+					cvp_put_inst(error_inst);
+
+					/* Free the queue entry */
+					kfree(entry);
+				}
+			} else {
+				/* Regular instance: return own error code */
+				props->prop_data[i].data = inst->session_error_code;
+			}
 			break;
 		}
 		case EVA_KMD_PROP_PWR_FDU:
@@ -1859,6 +1940,65 @@ int msm_cvp_set_sysprop_sess(struct msm_cvp_inst *inst,
 			break;
 		}
 #endif
+		case EVA_KMD_PROP_SFR_BUF:
+		{
+			if (!inst->is_daemon) {
+				dprintk(CVP_ERR,
+					"%s: EVA_KMD_PROP_SFR_BUF only allowed for daemon\n",
+					__func__);
+				rc = -EPERM;
+				break;
+			}
+			struct dma_buf *sfr_dma_buf;
+			struct cvp_dma_buf_vmap sfr_vmap = {0};
+			struct iris_hfi_device *sfr_hfi;
+			struct cvp_hfi_sfr_struct *vsfr;
+			u32 sfr_buf_size;
+
+			sfr_dma_buf = msm_cvp_smem_get_dma_buf(prop_array->data);
+			if (!sfr_dma_buf) {
+				dprintk(CVP_ERR,
+					"%s: msm_cvp_smem_get_dma_buf failed for SFR\n",
+					__func__);
+				rc = -EINVAL;
+				break;
+			}
+			sfr_hfi = inst->core->dev_ops->hfi_device_data;
+			if (!sfr_hfi) {
+				dprintk(CVP_ERR, "%s: hfi_device_data is NULL\n",
+					__func__);
+				rc = -EINVAL;
+				dma_buf_put(sfr_dma_buf);
+				break;
+			}
+			rc = dma_buf_begin_cpu_access(sfr_dma_buf, DMA_BIDIRECTIONAL);
+			if (rc) {
+				dprintk(CVP_ERR,
+					"SFR: Failed to begin CPU access: %d\n", rc);
+				dma_buf_put(sfr_dma_buf);
+				break;
+			}
+			rc = msm_cvp_dma_buf_vmap(sfr_dma_buf, &sfr_vmap);
+			if (rc || !sfr_vmap.vaddr) {
+				dprintk(CVP_ERR,
+					"SFR: Failed to vmap user buf: %d\n", rc);
+				dma_buf_end_cpu_access(sfr_dma_buf, DMA_BIDIRECTIONAL);
+				dma_buf_put(sfr_dma_buf);
+				break;
+			}
+			vsfr = (struct cvp_hfi_sfr_struct *)sfr_hfi->sfr.align_virtual_addr;
+			if (vsfr) {
+				sfr_buf_size = vsfr->bufSize;
+				if (!sfr_buf_size)
+					sfr_buf_size = ALIGNED_SFR_SIZE;
+				if (sfr_buf_size <= ALIGNED_SFR_SIZE)
+					memcpy(sfr_vmap.vaddr, vsfr, sfr_buf_size);
+			}
+			msm_cvp_dma_buf_vunmap(sfr_dma_buf, &sfr_vmap);
+			dma_buf_end_cpu_access(sfr_dma_buf, DMA_BIDIRECTIONAL);
+			dma_buf_put(sfr_dma_buf);
+			break;
+		}
 		default:
 			rc = -EFAULT;
 	}
@@ -2300,7 +2440,8 @@ int msm_cvp_handle_syscall(struct msm_cvp_inst *inst, struct eva_kmd_arg *arg)
 
 	if (arg->type != EVA_KMD_SESSION_CONTROL &&
 		arg->type != EVA_KMD_SET_SYS_PROPERTY &&
-		arg->type != EVA_KMD_GET_SYS_PROPERTY) {
+		arg->type != EVA_KMD_GET_SYS_PROPERTY &&
+		arg->type != EVA_KMD_SET_DAEMON_MODE) {
 
 		rc = session_state_check_init(inst);
 		if (rc) {
@@ -2374,6 +2515,21 @@ int msm_cvp_handle_syscall(struct msm_cvp_inst *inst, struct eva_kmd_arg *arg)
 	case EVA_KMD_FLUSH_ALL:
 		rc = cvp_session_flush_all(inst);
 		break;
+	case EVA_KMD_SET_DAEMON_MODE:
+	{
+		if (inst->core->daemon_available) {
+			dprintk(CVP_ERR, "Daemon already registered, rejecting inst %pK\n",
+				inst);
+			rc = -EEXIST;
+			break;
+		}
+		inst->is_daemon = true;
+		inst->core->daemon_available = true;
+		dprintk(CVP_SESS, "Instance %pK marked as daemon\n",
+			inst);
+		rc = 0;
+		break;
+	}
 	case EVA_KMD_FLUSH_FRAME:
 		dprintk(CVP_WARN, "EVA_KMD_FLUSH_FRAME IOCTL deprecated\n");
 		rc = 0;
