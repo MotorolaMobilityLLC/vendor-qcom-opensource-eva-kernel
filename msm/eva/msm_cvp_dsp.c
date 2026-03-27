@@ -1010,14 +1010,22 @@ static int cvp_fastrpc_probe(struct fastrpc_device *rpc_dev)
 {
 	struct cvp_dsp_fastrpc_driver_entry *frpc_node = NULL;
 
-	dprintk(CVP_DSP, "%s fastrpc probe handle 0x%x\n",
+	if (rpc_dev) {
+		dprintk(CVP_DSP, "%s fastrpc probe handle 0x%x\n",
 		__func__, rpc_dev->handle);
 
-	frpc_node = cvp_get_fastrpc_node_with_handle(rpc_dev->handle);
-	if (frpc_node) {
-		frpc_node->cvp_fastrpc_device = rpc_dev;
-		complete(&frpc_node->fastrpc_probe_completion);
-		cvp_put_fastrpc_node(frpc_node);
+		frpc_node = cvp_get_fastrpc_node_with_handle(rpc_dev->handle);
+		if (frpc_node) {
+			frpc_node->cvp_fastrpc_device = rpc_dev;
+			complete(&frpc_node->fastrpc_probe_completion);
+			cvp_put_fastrpc_node(frpc_node);
+		}
+	} else {
+		/*
+		 * Race condition between fastRPC register and fastRPC unregister.
+		 * Need to find the root cause and fix it.
+		 */
+		dprintk(CVP_ERR, "%s : fastrpc_dev is NULL", __func__);
 	}
 
 	return 0;
@@ -1245,11 +1253,11 @@ static int eva_fastrpc_driver_register(uint32_t handle)
 		init_completion(&frpc_node->fastrpc_probe_completion);
 
 		mutex_lock(&me->fastrpc_driver_list.lock);
-		list_add_tail(&frpc_node->list, &me->fastrpc_driver_list.list);
 		INIT_MSM_CVP_LIST(&frpc_node->dsp_sessions);
 		INIT_MSM_CVP_LIST(&frpc_node->cvpdspbufs);
 		dprintk(CVP_DSP, "Add frpc node 0x%x to list\n", frpc_node);
 		atomic_inc(&frpc_node->refcount);
+		list_add_tail(&frpc_node->list, &me->fastrpc_driver_list.list);
 		mutex_unlock(&me->fastrpc_driver_list.lock);
 
 		/* register fastrpc device to this session */
@@ -1800,6 +1808,7 @@ fail_msm_cvp_open:
 	put_task_struct(task);
 fail_pid:
 	cvp_put_fastrpc_node(frpc_node);
+	cmd->ret = -1;
 	return;
 fail_lookup:
 	/* unregister fastrpc driver */
