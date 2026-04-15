@@ -110,7 +110,7 @@ static void print_pending_packets(struct msm_cvp_inst *inst)
 			if (printed >= msm_cvp_max_frames_dump)
 				break;
 			dprintk(CVP_WARN,
-				"%s: Frames: [%u] pkt_type %08x, ktid %llu, stream_idx %u sess_id %08x\n",
+				"%s: Frames: [%u] pkt_type %08x, ktid %llx, stream_idx %u sess_id %08x\n",
 				__func__, printed, frame->pkt_type, frame->ktid, frame->stream_idx,
 				inst->sess_id);
 			printed++;
@@ -180,7 +180,7 @@ void msm_cvp_bug_on(bool flag, bool isdelay)
 
 					smem->kvaddr = smem->vmap.vaddr;
 					inst->arp_kvaddr = smem->vmap.vaddr;
-					dprintk(CVP_ERR, "ARP kvaddr:%pK for sess_id:0x%x\n",
+					dprintk(CVP_ERR, "ARP kvaddr:%llx for sess_id:0x%x\n",
 						inst->arp_kvaddr, inst->sess_id);
 				}
 			}
@@ -1484,6 +1484,10 @@ static int msm_cvp_state_result_check(struct msm_cvp_inst *inst, int input, int 
 	/*Send invalid error code to user mode*/
 	if (input && inst->prev_hfi_error_code) {
 		dprintk(CVP_ERR,
+				"Cannot move from state: %s to %s\n",
+				state_names[inst->state],
+				state_names[state]);
+		dprintk(CVP_ERR,
 			"Instance has invalid msg error code from FW");
 		return -EINVAL;
 	}
@@ -1681,8 +1685,7 @@ int msm_cvp_comm_try_state(struct msm_cvp_inst *inst, int state)
 	inst, hash32_ptr(inst->session), state_names[inst->state],
 	state_names[state], state_names[flipped_state]);
 
-	if (cvp_state_handler[flipped_state](inst, state, flipped_state) < 0)
-		dprintk(CVP_ERR, "State not recognized\n");
+	rc = cvp_state_handler[flipped_state](inst, state, flipped_state);
 
 	mutex_unlock(&inst->sync_lock);
 
