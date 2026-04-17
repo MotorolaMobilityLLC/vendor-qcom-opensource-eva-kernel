@@ -644,7 +644,7 @@ int cvp_dsp_resume(void)
 
 static int eva_fastrpc_remove_buffers(struct cvp_dsp_fastrpc_driver_entry *frpc_node)
 {
-	struct msm_cvp_list *buf_list = NULL;
+	LIST_HEAD(local_list);
 	struct list_head *ptr_dsp_buf = NULL, *next_dsp_buf = NULL;
 	struct cvp_internal_buf *buf = NULL;
 	int rc = 0;
@@ -652,23 +652,33 @@ static int eva_fastrpc_remove_buffers(struct cvp_dsp_fastrpc_driver_entry *frpc_
 	if (!frpc_node)
 		return -EINVAL;
 
-	buf_list = &frpc_node->cvpdspbufs;
+	/*
+	 * Splice the entire buffer list out under the lock (O(1)), then
+	 * perform the slow DMA unmap and release operations lock-free.
+	 * This prevents long lock hold times from blocking concurrent
+	 * __dsp_cvp_mem_alloc callers and triggering DSP cmd timeouts.
+	 * tearing_down is set under the same lock so __dsp_cvp_mem_alloc
+	 * and __dsp_cvp_mem_free see a consistent state and fail cleanly
+	 * instead of operating on a list that is being destroyed.
+	 */
+	mutex_lock(&frpc_node->cvpdspbufs.lock);
+	atomic_set(&frpc_node->tearing_down, 1);
+	list_splice_init(&frpc_node->cvpdspbufs.list, &local_list);
+	mutex_unlock(&frpc_node->cvpdspbufs.lock);
 
-	mutex_lock(&buf_list->lock);
-	ptr_dsp_buf = &buf_list->list;
-	list_for_each_safe(ptr_dsp_buf, next_dsp_buf, &buf_list->list) {
-		if (!ptr_dsp_buf)
-			break;
+	list_for_each_safe(ptr_dsp_buf, next_dsp_buf, &local_list) {
 		buf = list_entry(ptr_dsp_buf, struct cvp_internal_buf, list);
 		if (buf) {
 			dprintk(CVP_DSP, "fd in list 0x%x\n", buf->fd);
 
 			if (!buf->smem) {
 				dprintk(CVP_DSP, "Empty smem\n");
+				list_del(&buf->list);
+				cvp_kmem_cache_free(&cvp_driver->buf_cache, buf);
 				continue;
 			}
 
-			dprintk(CVP_DSP, "%s find device addr 0x%x\n", // Jingyu todo
+			dprintk(CVP_DSP, "%s find device addr 0x%x\n",
 				__func__, buf->smem->device_addr);
 
 			rc = eva_fastrpc_dev_unmap_dma(
@@ -686,7 +696,6 @@ static int eva_fastrpc_remove_buffers(struct cvp_dsp_fastrpc_driver_entry *frpc_
 					__func__, rc);
 
 			list_del(&buf->list);
-
 			cvp_kmem_cache_free(&cvp_driver->buf_cache, buf);
 		}
 	}
@@ -1379,11 +1388,24 @@ static void eva_fastrpc_driver_unregister(uint32_t handle, bool force_exit)
 		__func__, frpc_node->session_cnt, (uint32_t)force_exit);
 
 		int rc = 0;
+		LIST_HEAD(local_bufs);
+
+		/*
+		 * Splice the entire buffer list out under the lock (O(1)) so
+		 * the slow per-buffer DMA unmap / smem release below does not
+		 * hold cvpdspbufs.lock and cannot block concurrent DSP mem
+		 * alloc / free requests on other threads.
+		 * tearing_down is set under the same lock so __dsp_cvp_mem_alloc
+		 * and __dsp_cvp_mem_free see a consistent state and fail cleanly
+		 * instead of operating on a list that is being destroyed.
+		 */
+		mutex_lock(&frpc_node->cvpdspbufs.lock);
+		atomic_set(&frpc_node->tearing_down, 1);
+		list_splice_init(&frpc_node->cvpdspbufs.list, &local_bufs);
+		mutex_unlock(&frpc_node->cvpdspbufs.lock);
 
 		// Clear remaining buffers.
-		cbuf = (struct cvp_internal_buf *)0xdeadbeef;
-		mutex_lock(&frpc_node->cvpdspbufs.lock);
-		list_for_each_entry_safe(cbuf, dummy, &frpc_node->cvpdspbufs.list, list) {
+		list_for_each_entry_safe(cbuf, dummy, &local_bufs, list) {
 			print_internal_dsp_buffer(CVP_MEM, "remove dspbufs", frpc_node, cbuf);
 
 			struct msm_cvp_smem *smem = cbuf->smem;
@@ -1408,7 +1430,6 @@ static void eva_fastrpc_driver_unregister(uint32_t handle, bool force_exit)
 			list_del(&cbuf->list);
 			cvp_kmem_cache_free(&cvp_driver->buf_cache, cbuf);
 		}
-		mutex_unlock(&frpc_node->cvpdspbufs.lock);
 
 		DEINIT_MSM_CVP_LIST(&frpc_node->dsp_sessions);
 		DEINIT_MSM_CVP_LIST(&frpc_node->cvpdspbufs);
@@ -2203,6 +2224,10 @@ static void __dsp_cvp_mem_alloc(struct cvp_dsp_cmd_msg *cmd)
 	}
 
 	mutex_lock(&frpc_node->cvpdspbufs.lock);
+	if (atomic_read(&frpc_node->tearing_down)) {
+		mutex_unlock(&frpc_node->cvpdspbufs.lock);
+		goto fail_tearing_down;
+	}
 	list_add_tail(&buf->list, &frpc_node->cvpdspbufs.list);
 	mutex_unlock(&frpc_node->cvpdspbufs.lock);
 
@@ -2224,6 +2249,8 @@ static void __dsp_cvp_mem_alloc(struct cvp_dsp_cmd_msg *cmd)
 	cvp_put_fastrpc_node(frpc_node);
 	return;
 
+fail_tearing_down:
+	eva_fastrpc_dev_unmap_dma(frpc_device, buf);
 fail_fastrpc_dev_map_dma:
 	cvp_release_dsp_buffers(buf);
 fail_allocate_dsp_buf:
@@ -2261,12 +2288,15 @@ static void __dsp_cvp_mem_free(struct cvp_dsp_cmd_msg *cmd)
 			__func__, dsp2cpu_cmd->pid);
 		cmd->ret = -1;
 		return;
-	} else {
-		frpc_device = frpc_node->cvp_fastrpc_device;
 	}
+	frpc_device = frpc_node->cvp_fastrpc_device;
 
 	buf_list = &frpc_node->cvpdspbufs;
 	mutex_lock(&buf_list->lock);
+	if (atomic_read(&frpc_node->tearing_down)) {
+		cmd->ret = -1;
+		goto fail_fastrpc_dev_unmap_dma;
+	}
 	list_for_each_safe(ptr, next, &buf_list->list) {
 		if (!ptr)
 			break;
