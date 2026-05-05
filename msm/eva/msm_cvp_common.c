@@ -942,6 +942,7 @@ void handle_sys_error(enum hal_command_response cmd, void *data)
 	hfi_device = ops_tbl->hfi_device_data;
 	if (!hfi_device) {
 		dprintk(CVP_WARN, "%s: Invalid device\n", __func__);
+		mutex_unlock(&core->clk_lock);
 		mutex_unlock(&core->lock);
 		return;
 	}
@@ -1689,7 +1690,7 @@ int msm_cvp_comm_try_state(struct msm_cvp_inst *inst, int state)
 
 	dprintk(CVP_SESS,
 	"inst: %pK (%#x) cur_state %s dest_state %s flipped_state = %s\n",
-	inst, hash32_ptr(inst->session), state_names[inst->state],
+	inst, inst->sess_id, state_names[inst->state],
 	state_names[state], state_names[flipped_state]);
 
 	rc = cvp_state_handler[flipped_state](inst, state, flipped_state);

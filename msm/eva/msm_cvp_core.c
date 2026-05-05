@@ -256,7 +256,7 @@ fail_init:
 	kref_put(&inst->kref, close_helper);
 	inst = NULL;
 err_invalid_core:
-	return inst;
+	return NULL;
 }
 EXPORT_SYMBOL(msm_cvp_open);
 
