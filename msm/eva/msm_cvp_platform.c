@@ -638,11 +638,7 @@ static struct msm_cvp_common_data sm8950_common_data[] = {
 	},
 	{
 		.key = "qcom,dsp-enabled",
-#ifdef CVP_DSP_ENABLED
 		.value = 1,
-#else
-		.value = 0,
-#endif
 	},
 	{
 		.key = "qcom,qos_noc_urgency_low_a_bitmask",
@@ -651,10 +647,6 @@ static struct msm_cvp_common_data sm8950_common_data[] = {
 	{
 		.key = "qcom,qos_noc_urgency_low_b_bitmask",
 		.value = 0x3,
-	},
-	{
-		.key = "qcom,core_noc_cx_pd_disable",
-		.value = 1,
 	}
 };
 
