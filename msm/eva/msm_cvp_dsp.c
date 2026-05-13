@@ -3006,8 +3006,8 @@ void cvp_dsp_device_exit(void)
 	for (i = 0; i <= CPU2DSP_MAX_CMD; i++)
 		complete_all(&me->completions[i]);
 
+	eva_unregister_rpmsg_driver(&cvp_dsp_rpmsg_client);
 	mutex_destroy(&me->tx_lock);
 	mutex_destroy(&me->rx_lock);
 	mutex_destroy(&me->driver_name_lock);
-	eva_unregister_rpmsg_driver(&cvp_dsp_rpmsg_client);
 }
