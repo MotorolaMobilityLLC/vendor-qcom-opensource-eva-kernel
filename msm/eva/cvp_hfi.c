@@ -31,6 +31,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/reset.h>
 #include <linux/pm_wakeup.h>
+#include <linux/iommu.h>
 #include "hfi_packetization.h"
 #include "msm_cvp_debug.h"
 #include "cvp_core_hfi.h"
@@ -3612,6 +3613,29 @@ static void print_msg_hdr(void *hdr)
 			new_hdr->header.client_data.kdata);
 }
 
+static bool msm_cvp_is_fault_handler_set(struct msm_cvp_core *core)
+{
+	bool is_fault_handler = true;
+	struct iommu_domain *domain;
+	struct context_bank_info *cb;
+
+	list_for_each_entry(cb, &core->resources.context_banks, list) {
+		domain = (struct iommu_domain *)cb->domain;
+
+		if (!domain) {
+			is_fault_handler = false;
+			break;
+		}
+
+		if (!domain->handler) {
+			is_fault_handler = false;
+			break;
+		}
+	}
+
+	return is_fault_handler;
+}
+
 int __response_handler(struct iris_hfi_device *device)
 {
 	struct msm_cvp_cb_info *packets;
@@ -3658,7 +3682,8 @@ int __response_handler(struct iris_hfi_device *device)
 					= SMMU_CORE_NOC_ERROR;
 #endif
 		}
-		msm_cvp_noc_handler(core);
+		if (!msm_cvp_is_fault_handler_set(core))
+			msm_cvp_noc_handler(core);
 	}
 
 	/* Bleed the msg queue dry of packets */
