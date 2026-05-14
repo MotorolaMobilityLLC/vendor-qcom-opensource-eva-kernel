@@ -248,9 +248,10 @@ static int delete_dsp_session(struct msm_cvp_inst *inst,
 	call_iris_op(device, pm_qos_update, device);
 
 	rc = msm_cvp_close(inst);
-	if (rc)
+	if (rc) {
 		dprintk(CVP_ERR, "Warning: Failed to close cvp instance\n");
 		return rc;
+	}
 
 	if (task)
 		put_task_struct(task);
