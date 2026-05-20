@@ -93,8 +93,8 @@ struct cvp_hfi_mem_map {
 	u32 attr;
 };
 
-#define CVP_IFACEQ_TABLE_SIZE (sizeof(struct cvp_hfi_queue_table_header) \
-	+ sizeof(struct cvp_hfi_queue_header) * CVP_IFACEQ_NUMQ)
+#define CVP_IFACEQ_TABLE_SIZE (ALIGN((sizeof(struct cvp_hfi_queue_table_header) \
+	+ sizeof(struct cvp_hfi_queue_header) * CVP_IFACEQ_NUMQ), SZ_4K))
 
 #define CVP_IFACEQ_QUEUE_SIZE	(CVP_IFACEQ_MAX_PKT_SIZE *  \
 	CVP_IFACEQ_MAX_BUF_COUNT * CVP_IFACE_MAX_PARALLEL_CLNTS)
