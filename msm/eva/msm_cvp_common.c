@@ -104,13 +104,13 @@ static void print_pending_packets(struct msm_cvp_inst *inst)
 	/* Printing pending frame packets */
 	mutex_lock(&inst->frames.lock);
 	if (!list_empty(&inst->frames.list)) {
-		dprintk(CVP_WARN, "%s: Frames: max %u oldest pending packets for sess_id: %08x",
+		dprintk(CVP_WARN, "%s: Frames: max %u oldest pending packets for sess_id: 0x%08x",
 			__func__, msm_cvp_max_frames_dump, inst->sess_id);
 		list_for_each_entry_safe(frame, dummy1, &inst->frames.list, list) {
 			if (printed >= msm_cvp_max_frames_dump)
 				break;
 			dprintk(CVP_WARN,
-				"%s: Frames: [%u] pkt_type %08x, ktid %llx, stream_idx %u sess_id %08x\n",
+				"%s: Frames: [%u] pkt_type 0x%08x, ktid %llx, stream_idx %u sess_id 0x%08x\n",
 				__func__, printed, frame->pkt_type, frame->ktid, frame->stream_idx,
 				inst->sess_id);
 			printed++;
@@ -422,7 +422,8 @@ static void handle_session_set_buf_done(enum hal_command_response cmd,
 	if (IS_HAL_SESSION_CMD(cmd))
 		complete(&inst->completions[SESSION_MSG_INDEX(cmd)]);
 	else
-		dprintk(CVP_ERR, "set_buf_done: invalid cmd: %d\n", cmd);
+		dprintk(CVP_ERR, "set_buf_done: invalid cmd: %d (%s)\n",
+			cmd, StringifyHalCommand(cmd));
 	cvp_put_inst(inst);
 
 }
@@ -471,7 +472,8 @@ static void handle_session_release_buf_done(enum hal_command_response cmd,
 	if (IS_HAL_SESSION_CMD(cmd))
 		complete(&inst->completions[SESSION_MSG_INDEX(cmd)]);
 	else
-		dprintk(CVP_ERR, "Invalid inst cmd response: %d\n", cmd);
+		dprintk(CVP_ERR, "Invalid inst cmd response: %d (%s)\n",
+			cmd, StringifyHalCommand(cmd));
 
 	cvp_put_inst(inst);
 }
@@ -526,7 +528,8 @@ static int signal_session_msg_receipt(enum hal_command_response cmd,
 	if (IS_HAL_SESSION_CMD(cmd)) {
 		complete(&inst->completions[SESSION_MSG_INDEX(cmd)]);
 	} else {
-		dprintk(CVP_ERR, "Invalid inst cmd response: %d\n", cmd);
+		dprintk(CVP_ERR, "Invalid inst cmd response: %d (%s)\n",
+			cmd, StringifyHalCommand(cmd));
 		return -EINVAL;
 	}
 	return 0;
@@ -541,7 +544,8 @@ int wait_for_sess_signal_receipt(struct msm_cvp_inst *inst,
 
 	CVPKERNEL_ATRACE_BEGIN("wait_for_sess_signal_receipt");
 	if (!IS_HAL_SESSION_CMD(cmd)) {
-		dprintk(CVP_ERR, "Invalid inst cmd response: %d\n", cmd);
+		dprintk(CVP_ERR, "Invalid inst cmd response: %d (%s)\n",
+			cmd, StringifyHalCommand(cmd));
 		return -EINVAL;
 	}
 	ops_tbl = (struct cvp_hfi_ops *)(inst->core->dev_ops);
@@ -553,8 +557,8 @@ int wait_for_sess_signal_receipt(struct msm_cvp_inst *inst,
 			inst->core->resources.msm_cvp_hw_rsp_timeout));
 	if (!rc) {
 		dprintk(CVP_WARN,
-			"Session Ctrl: Wait interrupted or timed out: %d session_id = %#x\n",
-			SESSION_MSG_INDEX(cmd), inst->sess_id);
+			"Session Ctrl: Wait interrupted or timed out: %d (%s) session_id = %#x\n",
+			SESSION_MSG_INDEX(cmd), StringifyHalCommand(cmd), inst->sess_id);
 		if (inst->state != MSM_CVP_CORE_INVALID) {
 			print_hfi_queue_info(ops_tbl);
 			__print_sfr_msg(hfi_device);
@@ -595,7 +599,7 @@ static int wait_for_state(struct msm_cvp_inst *inst,
 						inst, inst->state);
 		goto err_same_state;
 	}
-	dprintk(CVP_SESS, "Waiting for hal_cmd: %d\n", hal_cmd);
+	dprintk(CVP_SESS, "Waiting for hal_cmd: %d (%s)\n", hal_cmd, StringifyHalCommand(hal_cmd));
 	rc = wait_for_sess_signal_receipt(inst, hal_cmd);
 	if (!rc)
 		change_cvp_inst_state(inst, desired_state);
@@ -717,8 +721,8 @@ static void handle_session_ctrl(enum hal_command_response cmd, void *data)
 	}
 
 	if (response->status)
-		dprintk(CVP_ERR, "HFI sess ctrl err 0x%x HAL cmd %d\n",
-			response->status, cmd);
+		dprintk(CVP_ERR, "HFI sess ctrl err 0x%x HAL cmd %d (%s)\n",
+			response->status, cmd, StringifyHalCommand(cmd));
 
 	inst->hfi_error_code = response->status;
 	signal_session_msg_receipt(cmd, inst);
@@ -938,6 +942,7 @@ void handle_sys_error(enum hal_command_response cmd, void *data)
 	hfi_device = ops_tbl->hfi_device_data;
 	if (!hfi_device) {
 		dprintk(CVP_WARN, "%s: Invalid device\n", __func__);
+		mutex_unlock(&core->clk_lock);
 		mutex_unlock(&core->lock);
 		return;
 	}
@@ -1089,7 +1094,7 @@ static void handle_session_close(enum hal_command_response cmd, void *data)
 
 void cvp_handle_cmd_response(enum hal_command_response cmd, void *data)
 {
-	dprintk(CVP_HFI, "Command response = %d\n", cmd);
+	dprintk(CVP_HFI, "Command response = %d (%s)\n", cmd, StringifyHalCommand(cmd));
 	switch (cmd) {
 	case HAL_SYS_INIT_DONE:
 		handle_sys_init_done(cmd, data);
@@ -1216,8 +1221,9 @@ int msm_cvp_comm_check_core_init(struct msm_cvp_core *core)
 		&core->completions[SYS_MSG_INDEX(HAL_SYS_INIT_DONE)],
 		msecs_to_jiffies(core->resources.msm_cvp_hw_rsp_timeout));
 	if (!rc) {
-		dprintk(CVP_ERR, "%s: Session Ctrl: Wait interrupted or timed out: %d\n",
-				__func__, SYS_MSG_INDEX(HAL_SYS_INIT_DONE));
+		dprintk(CVP_ERR, "%s: Session Ctrl: Wait interrupted or timed out: %d (%s)\n",
+				__func__, SYS_MSG_INDEX(HAL_SYS_INIT_DONE),
+				StringifyHalCommand(HAL_SYS_INIT_DONE));
 		ops_tbl = core->dev_ops;
 		print_hfi_queue_info(ops_tbl);
 		rc = -EIO;
@@ -1684,7 +1690,7 @@ int msm_cvp_comm_try_state(struct msm_cvp_inst *inst, int state)
 
 	dprintk(CVP_SESS,
 	"inst: %pK (%#x) cur_state %s dest_state %s flipped_state = %s\n",
-	inst, hash32_ptr(inst->session), state_names[inst->state],
+	inst, inst->sess_id, state_names[inst->state],
 	state_names[state], state_names[flipped_state]);
 
 	rc = cvp_state_handler[flipped_state](inst, state, flipped_state);
