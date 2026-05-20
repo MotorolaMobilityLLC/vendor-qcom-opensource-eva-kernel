@@ -268,6 +268,35 @@ static int __take_back_core_control(struct iris_hfi_device *device)
 	return rc;
 }
 
+static int __exit_cpu_low_power_mode(struct iris_hfi_device *device)
+{
+	u32 val = 0, count = 0, max_count = 10;
+	u32 lpi_status;
+	int rc = 0;
+
+	val = __read_register(device, CVP_WRAPPER_CPU_NOC_LPI_CONTROL);
+	val = val & (~0x01);
+	__write_register(device, CVP_WRAPPER_CPU_NOC_LPI_CONTROL, val);
+
+	while (count < max_count) {
+		lpi_status = __read_register(device, CVP_WRAPPER_CPU_NOC_LPI_STATUS);
+		if (!(lpi_status & 0x1))
+			break;
+		count++;
+	}
+
+	if (count == max_count) {
+		dprintk(CVP_ERR, "%s, CPU Noc is not in LPI: lpi_status %x (count %d)\n",
+		__func__, lpi_status, count);
+		return -EINVAL;
+	} else
+		dprintk(CVP_INFO,
+			"%s, CPU Noc is in LPI: lpi_status %x (count %d)\n",
+			__func__, lpi_status, count);
+
+	return rc;
+}
+
 static int __exit_cvp_noc_low_power_mode(struct iris_hfi_device *device)
 {
 	u32 val = 0, count = 0, max_count = 10;
@@ -347,7 +376,6 @@ static void __clean_core_noc_transcations(struct iris_hfi_device *device)
 	if (count == max_count) {
 		dprintk(CVP_ERR, "%s, CVP_NOC_MM Noc: lpi_status %x (count %d)\n",
 		__func__, lpi_status, count);
-		call_iris_op(device, print_sbm_regs, device);
 	}
 
 	count = 0;
@@ -379,7 +407,6 @@ static void __clean_core_noc_transcations(struct iris_hfi_device *device)
 	if (count == max_count) {
 		dprintk(CVP_ERR, "%s, CVP_NOC_CX Noc: lpi_status %x (count %d)\n",
 		__func__, lpi_status, count);
-		call_iris_op(device, print_sbm_regs, device);
 	}
 
 }
@@ -761,13 +788,12 @@ static int __power_off_core_hawi(struct iris_hfi_device *device)
 			 * assert Qreq and wait for QAccept
 			 */
 			__clean_core_noc_transcations(device);
-		}
 
-		if (__take_back_core_control(device)) {
-			dprintk(CVP_WARN, "Failed to power off EVA Core\n", value);
-			return 0;
+			if (__take_back_core_control(device)) {
+				dprintk(CVP_WARN, "Failed to power off EVA Core\n", value);
+				return 0;
+			}
 		}
-
 	} else {
 		/*
 		 * Core or Core NOC is still in use
@@ -1102,6 +1128,12 @@ static int __set_registers_hawi(struct iris_hfi_device *device)
 				 reg_set->reg_tbl[i].value);
 		dprintk(CVP_REG, "write_reg offset=%x, val=%x\n",
 			reg_set->reg_tbl[i].reg, reg_set->reg_tbl[i].value);
+	}
+
+	if (__exit_cpu_low_power_mode(device))	{
+		dprintk(CVP_ERR,
+			"Failed to receive QAccept\n");
+		msm_cvp_bug_on(core->resources.fatal_ssr, false);
 	}
 
 	if (__exit_cvp_noc_low_power_mode(device))	{
