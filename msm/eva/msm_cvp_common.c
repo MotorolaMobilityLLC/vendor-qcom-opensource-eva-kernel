@@ -122,6 +122,73 @@ static void print_pending_packets(struct msm_cvp_inst *inst)
 	mutex_unlock(&inst->frames.lock);
 }
 
+static void notify_daemon_instances(struct msm_cvp_core *core,
+				    enum cvp_event_t event,
+				    struct msm_cvp_inst *source_inst)
+{
+	unsigned long flags = 0;
+	int queue_count = 0;
+	struct daemon_error_entry *entry;
+
+	if (!core || !source_inst)
+		return;
+
+	/* Skip if no daemon instance is registered */
+	if (!core->daemon_available)
+		return;
+
+	/* Skip notification if source is daemon itself */
+	if (source_inst->is_daemon)
+		return;
+
+	spin_lock_irqsave(&core->daemon_error_queue_lock, flags);
+
+	/* Check queue size limit */
+	{
+		struct daemon_error_entry *tmp;
+
+		list_for_each_entry(tmp, &core->daemon_error_queue, node)
+			queue_count++;
+	}
+	if (queue_count >= MAX_DAEMON_ERROR_QUEUE_SIZE) {
+		spin_unlock_irqrestore(&core->daemon_error_queue_lock, flags);
+		dprintk(CVP_WARN, "Daemon error queue full, dropping event from inst %pK\n",
+			source_inst);
+		return;
+	}
+
+	/* Allocate new queue entry */
+	entry = kzalloc(sizeof(*entry), GFP_ATOMIC);
+	if (!entry) {
+		spin_unlock_irqrestore(&core->daemon_error_queue_lock, flags);
+		dprintk(CVP_ERR, "Failed to allocate daemon error entry\n");
+		return;
+	}
+
+	/* Increment kref to prevent instance from being freed */
+	if (!kref_get_unless_zero(&source_inst->kref)) {
+		kfree(entry);
+		spin_unlock_irqrestore(&core->daemon_error_queue_lock, flags);
+		dprintk(CVP_WARN, "Failed to get kref for inst %pK\n", source_inst);
+		return;
+	}
+
+	entry->inst = source_inst;
+	list_add_tail(&entry->node, &core->daemon_error_queue);
+	queue_count++;
+
+	spin_unlock_irqrestore(&core->daemon_error_queue_lock, flags);
+
+	dprintk(CVP_SESS, "Queued error from inst %pK (%#x), queue_count: %d\n",
+		source_inst, source_inst->sess_id, queue_count);
+
+	/* Wake up daemon event handler */
+	spin_lock_irqsave(&core->daemon_event_handler.lock, flags);
+	core->daemon_event_handler.event = event;
+	spin_unlock_irqrestore(&core->daemon_event_handler.lock, flags);
+	wake_up_all(&core->daemon_event_handler.wq);
+}
+
 void msm_cvp_bug_on(bool flag, bool isdelay)
 {
 	struct msm_cvp_core *core = NULL;
@@ -676,6 +743,10 @@ static void handle_session_dump_notify(enum hal_command_response cmd,
 	inst->event_handler.event = CVP_DUMP_EVENT;
 	spin_unlock_irqrestore(&inst->event_handler.lock, flags);
 	wake_up_all(&inst->event_handler.wq);
+
+	/* Notify daemon instances of this dump event */
+	notify_daemon_instances(inst->core, CVP_DUMP_EVENT, inst);
+
 	dprintk(CVP_ERR,"Event_handler woken up\n");
 	cvp_put_inst(inst);
 }
@@ -781,6 +852,9 @@ void handle_session_error(enum hal_command_response cmd, void *data)
 		spin_unlock_irqrestore(
 			&inst->event_handler.lock, flags);
 		wake_up_all(&inst->event_handler.wq);
+
+		/* Notify daemon instances of this session error */
+		notify_daemon_instances(inst->core, EVA_EVENT, inst);
 	}
 	msm_cvp_bug_on(!msm_cvp_session_error_recovery, true);
 	cvp_put_inst(inst);
@@ -885,6 +959,10 @@ void handle_session_timeout(struct msm_cvp_inst *inst, bool stop_required)
 	spin_unlock_irqrestore(
 		&inst->event_handler.lock, flags);
 	wake_up_all(&inst->event_handler.wq);
+
+	/* Notify daemon instances of this session timeout */
+	notify_daemon_instances(core, EVA_EVENT, inst);
+
 	msm_cvp_bug_on(!msm_cvp_session_error_recovery, true);
 	if (stop_required)
 		msm_cvp_session_flush_stop(inst);
@@ -899,6 +977,7 @@ void handle_sys_error(enum hal_command_response cmd, void *data)
 	struct cvp_hfi_ops *ops_tbl = NULL;
 	struct iris_hfi_device *hfi_device;
 	struct msm_cvp_inst *inst = NULL;
+	struct msm_cvp_inst *first_non_daemon_inst = NULL;
 	struct cvp_session_queue *sq;
 #ifdef CVP_DSP_ENABLED
 	struct cvp_dsp_apps *me = &gfa_cv;
@@ -965,42 +1044,57 @@ void handle_sys_error(enum hal_command_response cmd, void *data)
 	}
 #endif
 	list_for_each_entry(inst, &core->instances, list) {
-		cvp_print_inst(CVP_ERR, inst);
-		if (inst->state != MSM_CVP_CORE_INVALID) {
-			sq = &inst->session_queue;
-			spin_lock(&sq->lock);
-			s_state = SESSION_ERROR;
-			s_ecode = EVA_SYS_ERROR;
-			inst->session_error_code = (s_state << 28) | (s_ecode << 16) |
-				atomic_read(&cvp_error_count);
-			spin_unlock(&sq->lock);
-			change_cvp_inst_state(inst, MSM_CVP_CORE_INVALID);
-#ifdef CVP_SW_DBG_BUF_ENABLED
-			if (msm_cvp_sw_dbg_buf_dump & BIT(0))
-				eva_kmd_session_dump(inst);
-#endif
+		/* Skip event notification for daemon instances */
+		if (!inst->is_daemon) {
+			cvp_print_inst(CVP_ERR, inst);
+			if (inst->state != MSM_CVP_CORE_INVALID) {
+				sq = &inst->session_queue;
+				spin_lock(&sq->lock);
+				s_state = SESSION_ERROR;
+				s_ecode = EVA_SYS_ERROR;
+				inst->session_error_code = (s_state << 28) | (s_ecode << 16) |
+					atomic_read(&cvp_error_count);
+				spin_unlock(&sq->lock);
+				change_cvp_inst_state(inst, MSM_CVP_CORE_INVALID);
+	#ifdef CVP_SW_DBG_BUF_ENABLED
+				if (msm_cvp_sw_dbg_buf_dump & BIT(0))
+					eva_kmd_session_dump(inst);
+	#endif
 
-			if (cvp_clean_session_queues(inst))
-				dprintk(CVP_ERR, "Failed to clean fences\n");
-			for (i = 0; i < ARRAY_SIZE(inst->completions); i++)
-				complete(&inst->completions[i]);
-			spin_lock_irqsave(&inst->event_handler.lock, flags);
-			inst->event_handler.event = EVA_EVENT;
-			spin_unlock_irqrestore(
-				&inst->event_handler.lock, flags);
-			dprintk(CVP_WARN,
-				"%s: for sess_id 0x%x, persist_usage %d, frame_usage %d\n",
-				__func__, inst->sess_id,
-				atomic_read(&inst->persist_usage),
-				atomic_read(&inst->frame_usage));
-			wake_up_all(&inst->event_handler.wq);
+				if (cvp_clean_session_queues(inst))
+					dprintk(CVP_ERR, "Failed to clean fences\n");
+				for (i = 0; i < ARRAY_SIZE(inst->completions); i++)
+					complete(&inst->completions[i]);
+
+				spin_lock_irqsave(&inst->event_handler.lock, flags);
+				inst->event_handler.event = EVA_EVENT;
+				spin_unlock_irqrestore(
+					&inst->event_handler.lock, flags);
+				dprintk(CVP_WARN,
+					"%s: for sess_id 0x%x, persist_usage %d, frame_usage %d\n",
+					__func__, inst->sess_id,
+					atomic_read(&inst->persist_usage),
+					atomic_read(&inst->frame_usage));
+				wake_up_all(&inst->event_handler.wq);
+
+				/* Save first non-daemon instance for daemon notification */
+				if (!first_non_daemon_inst)
+					first_non_daemon_inst = inst;
+			}
 		}
 
 		if (!core->trigger_ssr)
 			if (hfi_device->error != CVP_ERR_NOC_ERROR)
 				msm_cvp_print_inst_bufs(inst, false);
 	}
+
+	/* Notify daemon instances once using first non-daemon instance */
+	if (first_non_daemon_inst) {
+		notify_daemon_instances(core, EVA_EVENT, first_non_daemon_inst);
+	}
+
 #ifdef CVP_DSP_ENABLED
+
 	list_for_each_entry(frpc_node, &me->fastrpc_driver_list.list, list) {
 		if (!core->trigger_ssr)
 			if (hfi_device->error != CVP_ERR_NOC_ERROR) {

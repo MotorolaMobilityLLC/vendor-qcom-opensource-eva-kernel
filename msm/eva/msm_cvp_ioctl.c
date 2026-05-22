@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.​
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/compat.h>
@@ -294,15 +294,127 @@ static int _get_session_info_from_user(
 	return 0;
 }
 
+static int _copy_regbuf_from_user(struct eva_kmd_buffer *k,
+		struct eva_kmd_buffer __user *u)
+{
+	int i;
+
+	if (get_user(k->type, &u->type) ||
+		get_user(k->index, &u->index) ||
+		get_user(k->fd, &u->fd) ||
+		get_user(k->size, &u->size) ||
+		get_user(k->offset, &u->offset) ||
+		get_user(k->pixelformat, &u->pixelformat) ||
+		get_user(k->flags, &u->flags))
+		return -EFAULT;
+	for (i = 0; i < 5; i++)
+		if (get_user(k->reserved[i], &u->reserved[i]))
+			return -EFAULT;
+	return 0;
+}
+
+static int _copy_arg_header_from_user(struct eva_kmd_arg *kp,
+		struct eva_kmd_arg __user *up)
+{
+	if (get_user(kp->type, &up->type))
+		return -EFAULT;
+	if (get_user(kp->buf_offset, &up->buf_offset) ||
+		get_user(kp->buf_num, &up->buf_num))
+		return -EFAULT;
+	return 0;
+}
+
+static int _handle_send_cmd_from_user(struct eva_kmd_arg *kp,
+		struct eva_kmd_arg __user *up)
+{
+	struct cvp_hal_session_cmd_pkt pkt_hdr;
+	int rc = 0;
+
+	if (_get_pkt_hdr_from_user(up, &pkt_hdr)) {
+		dprintk(CVP_ERR, "Invalid syscall: %x, %x, %x\n",
+			kp->type, pkt_hdr.size, pkt_hdr.packet_type);
+		return -EFAULT;
+	}
+	rc = _copy_pkt_from_user(kp, up, 0, (pkt_hdr.size >> 2));
+	if (rc == 0)
+		kp->data.hfi_pkt.pkt_data[0] = pkt_hdr.size;
+	return rc;
+}
+
+static int _handle_fence_cmd_from_user(struct eva_kmd_arg *kp,
+		struct eva_kmd_arg __user *up)
+{
+	struct cvp_hal_session_cmd_pkt pkt_hdr;
+	int pkt_idx;
+
+	if (_get_fence_pkt_hdr_from_user(up, &pkt_hdr)) {
+		dprintk(CVP_ERR, "Invalid syscall: %x, %x, %x\n",
+			kp->type, pkt_hdr.size, pkt_hdr.packet_type);
+		return -EFAULT;
+	}
+	dprintk(CVP_HFI, "system call cmd pkt: %d 0x%x\n",
+			pkt_hdr.size, pkt_hdr.packet_type);
+	pkt_idx = get_pkt_index(&pkt_hdr);
+	if (pkt_idx < 0) {
+		dprintk(CVP_ERR, "%s incorrect packet %d, %x\n",
+			__func__, pkt_hdr.size, pkt_hdr.packet_type);
+		return -EFAULT;
+	}
+	return _copy_fence_pkt_from_user(kp, up);
+}
+
+static bool _is_noop_from_user_cmd(unsigned int type)
+{
+	return type == EVA_KMD_RECEIVE_MSG_PKT ||
+	       type == EVA_KMD_FLUSH_ALL ||
+	       type == EVA_KMD_UPDATE_POWER ||
+	       type == EVA_KMD_SET_DAEMON_MODE;
+}
+
+static int _dispatch_from_user(struct eva_kmd_arg *kp,
+		struct eva_kmd_arg __user *up)
+{
+	int rc;
+
+	switch (kp->type) {
+	case EVA_KMD_GET_SESSION_INFO:
+		rc = _get_session_info_from_user(&kp->data.session,
+						 &up->data.session);
+		if (rc)
+			dprintk(CVP_ERR, "fail to get sess info\n");
+		return rc;
+	case EVA_KMD_REGISTER_BUFFER:
+		return _copy_regbuf_from_user(&kp->data.regbuf, &up->data.regbuf);
+	case EVA_KMD_UNREGISTER_BUFFER:
+		return _copy_regbuf_from_user(&kp->data.unregbuf,
+					      &up->data.unregbuf);
+	case EVA_KMD_SEND_CMD_PKT:
+		return _handle_send_cmd_from_user(kp, up);
+	case EVA_KMD_SEND_FENCE_CMD_PKT:
+		return _handle_fence_cmd_from_user(kp, up);
+	case EVA_KMD_SESSION_CONTROL:
+		return _get_session_ctrl_from_user(&kp->data.session_ctrl,
+						   &up->data.session_ctrl);
+	case EVA_KMD_GET_SYS_PROPERTY:
+	case EVA_KMD_SET_SYS_PROPERTY:
+		rc = _copy_sysprop_from_user(kp, up);
+		if (rc)
+			dprintk(CVP_ERR, "Failed to copy sysprop from user\n");
+		return rc;
+	case EVA_KMD_FLUSH_FRAME:
+		return _copy_frameid_from_user(kp, up);
+	default:
+		dprintk_rl(CVP_ERR, "%s: unknown cmd type 0x%x\n",
+			   __func__, kp->type);
+		return -EINVAL;
+	}
+}
+
 static int convert_from_user(struct eva_kmd_arg *kp,
 		unsigned long arg,
 		struct msm_cvp_inst *inst)
 {
-	int rc = 0;
-	int i;
 	struct eva_kmd_arg __user *up = (struct eva_kmd_arg *)arg;
-	struct cvp_hal_session_cmd_pkt pkt_hdr;
-	int pkt_idx;
 
 	if (!kp || !up) {
 		dprintk_rl(CVP_ERR, "%s: invalid params\n", __func__);
@@ -311,146 +423,13 @@ static int convert_from_user(struct eva_kmd_arg *kp,
 
 	print_hfi_short(up);
 
-	if (get_user(kp->type, &up->type))
+	if (_copy_arg_header_from_user(kp, up))
 		return -EFAULT;
 
-	if (get_user(kp->buf_offset, &up->buf_offset) ||
-		get_user(kp->buf_num, &up->buf_num))
-		return -EFAULT;
+	if (_is_noop_from_user_cmd(kp->type))
+		return 0;
 
-	switch (kp->type) {
-	case EVA_KMD_GET_SESSION_INFO:
-	{
-		struct eva_kmd_session_info *k;
-		struct eva_kmd_session_info __user *u;
-
-		k = &kp->data.session;
-		u = &up->data.session;
-		if (_get_session_info_from_user(k, u)) {
-			dprintk(CVP_ERR, "fail to get sess info\n");
-			return -EFAULT;
-		}
-
-		break;
-	}
-	case EVA_KMD_REGISTER_BUFFER:
-	{
-		struct eva_kmd_buffer *k, *u;
-
-		k = &kp->data.regbuf;
-		u = &up->data.regbuf;
-		if (get_user(k->type, &u->type) ||
-			get_user(k->index, &u->index) ||
-			get_user(k->fd, &u->fd) ||
-			get_user(k->size, &u->size) ||
-			get_user(k->offset, &u->offset) ||
-			get_user(k->pixelformat, &u->pixelformat) ||
-			get_user(k->flags, &u->flags))
-			return -EFAULT;
-		for (i = 0; i < 5; i++)
-			if (get_user(k->reserved[i], &u->reserved[i]))
-				return -EFAULT;
-		break;
-	}
-	case EVA_KMD_UNREGISTER_BUFFER:
-	{
-		struct eva_kmd_buffer *k, *u;
-
-		k = &kp->data.unregbuf;
-		u = &up->data.unregbuf;
-		if (get_user(k->type, &u->type) ||
-			get_user(k->index, &u->index) ||
-			get_user(k->fd, &u->fd) ||
-			get_user(k->size, &u->size) ||
-			get_user(k->offset, &u->offset) ||
-			get_user(k->pixelformat, &u->pixelformat) ||
-			get_user(k->flags, &u->flags))
-			return -EFAULT;
-		for (i = 0; i < 5; i++)
-			if (get_user(k->reserved[i], &u->reserved[i]))
-				return -EFAULT;
-		break;
-	}
-	case EVA_KMD_SEND_CMD_PKT:
-	{
-		if (_get_pkt_hdr_from_user(up, &pkt_hdr)) {
-			dprintk(CVP_ERR, "Invalid syscall: %x, %x, %x\n",
-				kp->type, pkt_hdr.size, pkt_hdr.packet_type);
-			return -EFAULT;
-		}
-
-		rc = _copy_pkt_from_user(kp, up, 0, (pkt_hdr.size >> 2));
-		if (rc == 0)
-			kp->data.hfi_pkt.pkt_data[0] = pkt_hdr.size;
-		break;
-	}
-	case EVA_KMD_SEND_FENCE_CMD_PKT:
-	{
-		if (_get_fence_pkt_hdr_from_user(up, &pkt_hdr)) {
-			dprintk(CVP_ERR, "Invalid syscall: %x, %x, %x\n",
-				kp->type, pkt_hdr.size, pkt_hdr.packet_type);
-			return -EFAULT;
-		}
-		dprintk(CVP_HFI, "system call cmd pkt: %d 0x%x\n",
-				pkt_hdr.size, pkt_hdr.packet_type);
-
-		pkt_idx = get_pkt_index(&pkt_hdr);
-		if (pkt_idx < 0) {
-			dprintk(CVP_ERR, "%s incorrect packet %d, %x\n",
-				__func__,
-				pkt_hdr.size,
-				pkt_hdr.packet_type);
-			return -EFAULT;
-		}
-
-		rc = _copy_fence_pkt_from_user(kp, up);
-		break;
-	}
-	case EVA_KMD_RECEIVE_MSG_PKT:
-		break;
-	case EVA_KMD_SESSION_CONTROL:
-	{
-		struct eva_kmd_session_control *k, *u;
-
-		k = &kp->data.session_ctrl;
-		u = &up->data.session_ctrl;
-
-		rc = _get_session_ctrl_from_user(k, u);
-		break;
-	}
-	case EVA_KMD_GET_SYS_PROPERTY:
-	{
-		if (_copy_sysprop_from_user(kp, up)) {
-			dprintk(CVP_ERR, "Failed to get sysprop from user\n");
-			return -EFAULT;
-		}
-		break;
-	}
-	case EVA_KMD_SET_SYS_PROPERTY:
-	{
-		if (_copy_sysprop_from_user(kp, up)) {
-			dprintk(CVP_ERR, "Failed to set sysprop from user\n");
-			return -EFAULT;
-		}
-		break;
-	}
-	case EVA_KMD_FLUSH_ALL:
-	case EVA_KMD_UPDATE_POWER:
-		break;
-	case EVA_KMD_FLUSH_FRAME:
-	{
-		if (_copy_frameid_from_user(kp, up))
-			return -EFAULT;
-		break;
-	}
-	default:
-		dprintk_rl(CVP_ERR, "%s: unknown cmd type 0x%x\n",
-			__func__, kp->type);
-		rc = -EINVAL;
-		break;
-	}
-
-	return rc;
+	return _dispatch_from_user(kp, up);
 }
 
 static int _put_user_session_info(
@@ -469,12 +448,115 @@ static int _put_user_session_info(
 	return 0;
 }
 
+static int _copy_regbuf_to_user(struct eva_kmd_buffer *k,
+		struct eva_kmd_buffer __user *u)
+{
+	int i;
+
+	if (put_user(k->type, &u->type) ||
+		put_user(k->index, &u->index) ||
+		put_user(k->fd, &u->fd) ||
+		put_user(k->size, &u->size) ||
+		put_user(k->offset, &u->offset) ||
+		put_user(k->pixelformat, &u->pixelformat) ||
+		put_user(k->flags, &u->flags))
+		return -EFAULT;
+	for (i = 0; i < 5; i++)
+		if (put_user(k->reserved[i], &u->reserved[i]))
+			return -EFAULT;
+	return 0;
+}
+
+static int _copy_msg_pkt_to_user(struct eva_kmd_arg *kp,
+		struct eva_kmd_arg __user *up)
+{
+	struct eva_kmd_hfi_packet *k, *u;
+	struct cvp_hfi_msg_session_hdr *hdr;
+	int i, size;
+
+	k = &kp->data.hfi_pkt;
+	u = &up->data.hfi_pkt;
+	hdr = (struct cvp_hfi_msg_session_hdr *)k;
+	size = get_msg_size(hdr) >> 2;
+	for (i = 0; i < size; i++)
+		if (put_user(k->pkt_data[i], &u->pkt_data[i]))
+			return -EFAULT;
+	return 0;
+}
+
+static int _handle_send_cmd_to_user(struct eva_kmd_arg *kp,
+		struct eva_kmd_arg __user *up)
+{
+	struct cvp_hal_session_cmd_pkt pkt_hdr;
+
+	if (_get_pkt_hdr_from_user(up, &pkt_hdr))
+		return -EFAULT;
+	dprintk(CVP_HFI, "Send user cmd pkt: %d %d\n",
+		pkt_hdr.size, pkt_hdr.packet_type);
+	return _copy_pkt_to_user(kp, up, (pkt_hdr.size >> 2));
+}
+
+static int _handle_fence_cmd_to_user(struct eva_kmd_arg *kp,
+		struct eva_kmd_arg __user *up)
+{
+	struct cvp_hal_session_cmd_pkt pkt_hdr;
+
+	if (_get_fence_pkt_hdr_from_user(up, &pkt_hdr))
+		return -EFAULT;
+	dprintk(CVP_HFI, "Send user cmd pkt: %d %d\n",
+		pkt_hdr.size, pkt_hdr.packet_type);
+	return _copy_fence_pkt_to_user(kp, up);
+}
+
+static bool _is_noop_to_user_cmd(unsigned int type)
+{
+	return type == EVA_KMD_FLUSH_ALL ||
+	       type == EVA_KMD_FLUSH_FRAME ||
+	       type == EVA_KMD_SET_SYS_PROPERTY ||
+	       type == EVA_KMD_UPDATE_POWER ||
+	       type == EVA_KMD_SET_DAEMON_MODE;
+}
+
+static int _dispatch_to_user(struct eva_kmd_arg *kp,
+		struct eva_kmd_arg __user *up)
+{
+	int rc;
+
+	switch (kp->type) {
+	case EVA_KMD_RECEIVE_MSG_PKT:
+		return _copy_msg_pkt_to_user(kp, up);
+	case EVA_KMD_GET_SESSION_INFO:
+		rc = _put_user_session_info(&kp->data.session, &up->data.session);
+		if (rc)
+			dprintk(CVP_ERR, "fail to copy sess info to user\n");
+		return rc;
+	case EVA_KMD_REGISTER_BUFFER:
+		return _copy_regbuf_to_user(&kp->data.regbuf, &up->data.regbuf);
+	case EVA_KMD_UNREGISTER_BUFFER:
+		return _copy_regbuf_to_user(&kp->data.unregbuf,
+					    &up->data.unregbuf);
+	case EVA_KMD_SEND_CMD_PKT:
+		return _handle_send_cmd_to_user(kp, up);
+	case EVA_KMD_SEND_FENCE_CMD_PKT:
+		return _handle_fence_cmd_to_user(kp, up);
+	case EVA_KMD_SESSION_CONTROL:
+		return _copy_session_ctrl_to_user(&kp->data.session_ctrl,
+						  &up->data.session_ctrl);
+	case EVA_KMD_GET_SYS_PROPERTY:
+		rc = _copy_sysprop_to_user(kp, up);
+		if (rc)
+			dprintk(CVP_ERR, "Fail to copy sysprop to user\n");
+		return rc;
+	default:
+		dprintk(CVP_ERR, "%s: unknown cmd type 0x%x\n",
+			__func__, kp->type);
+		return -EINVAL;
+	}
+}
+
 static int convert_to_user(struct eva_kmd_arg *kp, unsigned long arg)
 {
-	int rc = 0;
-	int i, size;
 	struct eva_kmd_arg __user *up = (struct eva_kmd_arg *)arg;
-	struct cvp_hal_session_cmd_pkt pkt_hdr;
 
 	if (!kp || !up) {
 		dprintk(CVP_ERR, "%s: invalid params\n", __func__);
@@ -484,124 +566,10 @@ static int convert_to_user(struct eva_kmd_arg *kp, unsigned long arg)
 	if (put_user(kp->type, &up->type))
 		return -EFAULT;
 
-	switch (kp->type) {
-	case EVA_KMD_RECEIVE_MSG_PKT:
-	{
-		struct eva_kmd_hfi_packet *k, *u;
-		struct cvp_hfi_msg_session_hdr *hdr;
+	if (_is_noop_to_user_cmd(kp->type))
+		return 0;
 
-		k = &kp->data.hfi_pkt;
-		u = &up->data.hfi_pkt;
-		hdr = (struct cvp_hfi_msg_session_hdr *)k;
-		size = get_msg_size(hdr) >> 2;
-		for (i = 0; i < size; i++)
-			if (put_user(k->pkt_data[i], &u->pkt_data[i]))
-				return -EFAULT;
-		break;
-	}
-	case EVA_KMD_GET_SESSION_INFO:
-	{
-		struct eva_kmd_session_info *k;
-		struct eva_kmd_session_info __user *u;
-
-		k = &kp->data.session;
-		u = &up->data.session;
-		if (_put_user_session_info(k, u)) {
-			dprintk(CVP_ERR, "fail to copy sess info to user\n");
-			return -EFAULT;
-		}
-
-		break;
-	}
-	case EVA_KMD_REGISTER_BUFFER:
-	{
-		struct eva_kmd_buffer *k, *u;
-
-		k = &kp->data.regbuf;
-		u = &up->data.regbuf;
-		if (put_user(k->type, &u->type) ||
-			put_user(k->index, &u->index) ||
-			put_user(k->fd, &u->fd) ||
-			put_user(k->size, &u->size) ||
-			put_user(k->offset, &u->offset) ||
-			put_user(k->pixelformat, &u->pixelformat) ||
-			put_user(k->flags, &u->flags))
-			return -EFAULT;
-		for (i = 0; i < 5; i++)
-			if (put_user(k->reserved[i], &u->reserved[i]))
-				return -EFAULT;
-		break;
-	}
-	case EVA_KMD_UNREGISTER_BUFFER:
-	{
-		struct eva_kmd_buffer *k, *u;
-
-		k = &kp->data.unregbuf;
-		u = &up->data.unregbuf;
-		if (put_user(k->type, &u->type) ||
-			put_user(k->index, &u->index) ||
-			put_user(k->fd, &u->fd) ||
-			put_user(k->size, &u->size) ||
-			put_user(k->offset, &u->offset) ||
-			put_user(k->pixelformat, &u->pixelformat) ||
-			put_user(k->flags, &u->flags))
-			return -EFAULT;
-		for (i = 0; i < 5; i++)
-			if (put_user(k->reserved[i], &u->reserved[i]))
-				return -EFAULT;
-		break;
-	}
-	case EVA_KMD_SEND_CMD_PKT:
-	{
-		if (_get_pkt_hdr_from_user(up, &pkt_hdr))
-			return -EFAULT;
-
-		dprintk(CVP_HFI, "Send user cmd pkt: %d %d\n",
-				pkt_hdr.size, pkt_hdr.packet_type);
-		rc = _copy_pkt_to_user(kp, up, (pkt_hdr.size >> 2));
-		break;
-	}
-	case EVA_KMD_SEND_FENCE_CMD_PKT:
-	{
-		if (_get_fence_pkt_hdr_from_user(up, &pkt_hdr))
-			return -EFAULT;
-
-		dprintk(CVP_HFI, "Send user cmd pkt: %d %d\n",
-				pkt_hdr.size, pkt_hdr.packet_type);
-
-		rc = _copy_fence_pkt_to_user(kp, up);
-		break;
-	}
-	case EVA_KMD_SESSION_CONTROL:
-	{
-		struct eva_kmd_session_control *k, *u;
-
-		k = &kp->data.session_ctrl;
-		u = &up->data.session_ctrl;
-		rc = _copy_session_ctrl_to_user(k, u);
-		break;
-	}
-	case EVA_KMD_GET_SYS_PROPERTY:
-	{
-		if (_copy_sysprop_to_user(kp, up)) {
-			dprintk(CVP_ERR, "Fail to copy sysprop to user\n");
-			return -EFAULT;
-		}
-		break;
-	}
-	case EVA_KMD_FLUSH_ALL:
-	case EVA_KMD_FLUSH_FRAME:
-	case EVA_KMD_SET_SYS_PROPERTY:
-	case EVA_KMD_UPDATE_POWER:
-		break;
-	default:
-		dprintk(CVP_ERR, "%s: unknown cmd type 0x%x\n",
-			__func__, kp->type);
-		rc = -EINVAL;
-		break;
-	}
-
-	return rc;
+	return _dispatch_to_user(kp, up);
 }
 
 static long cvp_ioctl(struct msm_cvp_inst *inst,

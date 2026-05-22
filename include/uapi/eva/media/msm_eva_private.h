@@ -56,6 +56,8 @@
 
 #define EVA_KMD_FLUSH_FRAME	(EVA_KMD_CMD_START + 71)
 
+#define EVA_KMD_SET_DAEMON_MODE	(EVA_KMD_CMD_START + 72)
+
 /* flags */
 #define EVA_KMD_FLAG_UNSECURE			0x00000000
 #define EVA_KMD_FLAG_SECURE			0x00000001
@@ -199,6 +201,7 @@ struct eva_kmd_hfi_packet {
 #define EVA_KMD_PROP_SET_NAME 0x31
 
 #define EVA_KMD_PROP_SOC_HW_VERSION     0x32
+#define EVA_KMD_PROP_SFR_BUF            0x33
 
 #define MAX_KMD_PROP_NUM_PER_PACKET		64
 #define MAX_KMD_PROP_TYPE	(EVA_KMD_PROP_PWR_FPS_ICA + 1)

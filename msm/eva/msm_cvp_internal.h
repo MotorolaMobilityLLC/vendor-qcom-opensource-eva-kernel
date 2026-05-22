@@ -28,6 +28,7 @@
 #include "msm_cvp_sw_dbg.h"
 
 #define MAX_DEBUGFS_NAME 50
+#define MAX_DAEMON_ERROR_QUEUE_SIZE 32
 #define MAX_DSP_INIT_ATTEMPTS 16
 #define FENCE_WAIT_SIGNAL_TIMEOUT 100
 #define FENCE_WAIT_SIGNAL_RETRY_TIMES 20
@@ -321,6 +322,15 @@ struct msm_cvp_core {
 	struct idr sess_idr;
 	struct mutex idr_lock;
 	u32 soc_hw_version;
+	bool daemon_available;
+	struct cvp_session_event daemon_event_handler;
+	/*
+	 * Daemon error queue to handle errors across multiple sessions
+	 * that may happen simutaneously since only one daemon exists.
+	 * Dequeue one at a time per call to poll() until empty
+	 */
+	struct list_head daemon_error_queue;
+	spinlock_t daemon_error_queue_lock;
 };
 
 struct msm_cvp_inst {
@@ -370,6 +380,12 @@ struct msm_cvp_inst {
 	char proc_name[TASK_COMM_LEN];
 	u32 pm_qos_latency;
 	atomic_t va_inst_watermark;
+	bool is_daemon;
+};
+
+struct daemon_error_entry {
+	struct list_head node;
+	struct msm_cvp_inst *inst;
 };
 
 extern struct msm_cvp_drv *cvp_driver;
