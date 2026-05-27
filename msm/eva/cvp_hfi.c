@@ -460,6 +460,49 @@ static int __take_back_regulators(struct iris_hfi_device *device, const char *na
 	return rc;
 }
 
+static const char *__queue_name(struct cvp_hfi_queue_header *queue)
+{
+	u32 q_id;
+
+	if (!queue)
+		return "unknown";
+
+	q_id = queue->qhdr_type & HFI_MASK_QHDR_Q_ID_TYPE;
+	if (q_id == HFI_Q_ID_HOST_TO_CTRL_CMD_Q)
+		return "CMD";
+	else if (q_id == HFI_Q_ID_CTRL_TO_HOST_MSG_Q)
+		return "MSG";
+	else if (q_id == HFI_Q_ID_CTRL_TO_HOST_DEBUG_Q)
+		return "DBG";
+
+	return "unknown";
+}
+
+static u32 __queue_used(u32 q_size, u32 read_idx, u32 write_idx)
+{
+	return write_idx >= read_idx ? write_idx - read_idx :
+		q_size - read_idx + write_idx;
+}
+
+static void __dump_queue_error(struct cvp_hfi_queue_header *queue,
+		const char *reason, u32 q_size, u32 read_idx, u32 write_idx,
+		u32 packet_size)
+{
+	u32 used = 0;
+	u32 free = 0;
+
+	if (read_idx < q_size && write_idx < q_size) {
+		used = __queue_used(q_size, read_idx, write_idx);
+		free = q_size - used;
+	}
+
+	dprintk_rl(CVP_ERR,
+		"%s queue %s: r/w %u/%u used/free/size %u/%u/%u pkt %u rx/tx/drop %u/%u/%u\n",
+		__queue_name(queue), reason, read_idx, write_idx, used, free,
+		q_size, packet_size, queue->qhdr_rx_req, queue->qhdr_tx_req,
+		queue->qhdr_pkt_drop_cnt);
+}
+
 static int __write_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 		bool *rx_req_is_set)
 {
@@ -467,7 +510,7 @@ static int __write_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 	struct cvp_hfi_cmd_session_hdr *cmd_pkt;
 	struct cvp_hfi_cmd_sys_session_end_packet *sess_pkt;
 	u32 packet_size_in_words, new_write_idx;
-	u32 empty_space, read_idx, write_idx;
+	u32 empty_space, q_size, read_idx, write_idx;
 	u32 *write_ptr;
 	CVPKERNEL_ATRACE_BEGIN("__write_queue");
 
@@ -492,8 +535,8 @@ static int __write_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 	}
 
 	packet_size_in_words = (*(u32 *)packet) >> 2;
-	if (!packet_size_in_words || packet_size_in_words >
-		qinfo->q_array.mem_size>>2) {
+	q_size = qinfo->q_array.mem_size >> 2;
+	if (!packet_size_in_words || packet_size_in_words > q_size) {
 		dprintk(CVP_ERR, "Invalid packet size\n");
 		return -ENODATA;
 	}
@@ -501,13 +544,21 @@ static int __write_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 	spin_lock(&qinfo->hfi_lock);
 	read_idx = queue->qhdr_read_idx;
 	write_idx = queue->qhdr_write_idx;
+	if (read_idx >= q_size || write_idx >= q_size) {
+		spin_unlock(&qinfo->hfi_lock);
+		__dump_queue_error(queue, "invalid index", q_size, read_idx,
+				write_idx, packet_size_in_words);
+		return -ENODATA;
+	}
 
 	empty_space = (write_idx >= read_idx) ?
-		((qinfo->q_array.mem_size>>2) - (write_idx - read_idx)) :
+		(q_size - (write_idx - read_idx)) :
 		(read_idx - write_idx);
 	if (empty_space <= packet_size_in_words) {
 		queue->qhdr_tx_req =  1;
 		spin_unlock(&qinfo->hfi_lock);
+		__dump_queue_error(queue, "full", q_size, read_idx, write_idx,
+				packet_size_in_words);
 		dprintk(CVP_ERR, "Insufficient size (%d) to write (%d)\n",
 					  empty_space, packet_size_in_words);
 		return -ENOTEMPTY;
@@ -526,10 +577,10 @@ static int __write_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 		return -ENODATA;
 	}
 
-	if (new_write_idx < (qinfo->q_array.mem_size >> 2)) {
+	if (new_write_idx < q_size) {
 		memcpy(write_ptr, packet, packet_size_in_words << 2);
 	} else {
-		new_write_idx -= qinfo->q_array.mem_size >> 2;
+		new_write_idx -= q_size;
 		memcpy(write_ptr, packet, (packet_size_in_words -
 			new_write_idx) << 2);
 		memcpy((void *)qinfo->q_array.align_virtual_addr,
@@ -582,7 +633,9 @@ static int __read_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 	u32 packet_size_in_words, new_read_idx, packet_size_in_bytes;
 	u32 *read_ptr;
 	u32 receive_request = 0;
-	u32 read_idx, write_idx;
+	u32 q_size, read_idx, write_idx;
+	u32 err_packet_size = 0, err_read_idx = 0, err_write_idx = 0;
+	const char *err_reason = NULL;
 	int rc = 0;
 
 	if (!qinfo || !packet || !pb_tx_req_is_set) {
@@ -617,8 +670,15 @@ static int __read_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 	if (queue->qhdr_type & HFI_Q_ID_CTRL_TO_HOST_MSG_Q)
 		receive_request = 1;
 
+	q_size = qinfo->q_array.mem_size >> 2;
 	read_idx = queue->qhdr_read_idx;
 	write_idx = queue->qhdr_write_idx;
+	if (read_idx >= q_size || write_idx >= q_size) {
+		spin_unlock(&qinfo->hfi_lock);
+		__dump_queue_error(queue, "invalid index", q_size, read_idx,
+				write_idx, 0);
+		return -ENODATA;
+	}
 
 	if (read_idx == write_idx) {
 		queue->qhdr_rx_req = receive_request;
@@ -653,20 +713,24 @@ static int __read_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 
 	packet_size_in_words = (*read_ptr) >> 2;
 	packet_size_in_bytes = *read_ptr;
-	if (!packet_size_in_words) {
-		spin_unlock(&qinfo->hfi_lock);
-		dprintk(CVP_ERR, "Zero packet size\n");
-		return -ENODATA;
+	if (!packet_size_in_words || packet_size_in_words > q_size) {
+		err_reason = "invalid packet size";
+		err_read_idx = read_idx;
+		err_write_idx = write_idx;
+		err_packet_size = packet_size_in_words;
+		new_read_idx = write_idx;
+		rc = -ENODATA;
+		goto update_read_idx;
 	}
 
 	new_read_idx = read_idx + packet_size_in_words;
 	if (((packet_size_in_words << 2) <= CVP_IFACEQ_VAR_HUGE_PKT_SIZE)
-			&& read_idx <= (qinfo->q_array.mem_size >> 2)) {
-		if (new_read_idx < (qinfo->q_array.mem_size >> 2)) {
+			&& read_idx <= q_size) {
+		if (new_read_idx < q_size) {
 			memcpy(packet, read_ptr,
 					packet_size_in_words << 2);
 		} else {
-			new_read_idx -= (qinfo->q_array.mem_size >> 2);
+			new_read_idx -= q_size;
 			memcpy(packet, read_ptr,
 			(packet_size_in_words - new_read_idx) << 2);
 			memcpy(packet + ((packet_size_in_words -
@@ -689,6 +753,7 @@ static int __read_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 		rc = -ENODATA;
 	}
 
+update_read_idx:
 	if (new_read_idx != queue->qhdr_write_idx)
 		queue->qhdr_rx_req = 0;
 	else
@@ -704,6 +769,17 @@ static int __read_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 
 	spin_unlock(&qinfo->hfi_lock);
 
+	if (err_reason)
+		__dump_queue_error(queue, err_reason, q_size, err_read_idx,
+				err_write_idx, err_packet_size);
+
+	if (queue->qhdr_pkt_drop_cnt) {
+		dprintk_rl(CVP_WARN, "%s queue pkt_drop_cnt: %u\n",
+			__queue_name(queue), queue->qhdr_pkt_drop_cnt);
+	}
+
+	if (rc)
+		return rc;
 	if (!(queue->qhdr_type & HFI_Q_ID_CTRL_TO_HOST_DEBUG_Q)) {
 		msg_pkt = (struct cvp_hfi_msg_session_hdr *)packet;
 		dprintk(CVP_CMD, "%s: pkt_type %08x sess_id %08x trans_id %u ktid %llx\n",
@@ -5568,5 +5644,3 @@ error_fw_version:
 	dprintk(CVP_WARN, "%s: Failed to set fw version\n", __func__);
 	return fw_version;
 }
-
-
