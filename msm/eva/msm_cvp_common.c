@@ -2222,9 +2222,22 @@ int cvp_print_frpc_node(u32 tag, struct cvp_dsp_fastrpc_driver_entry *frpc_node)
 	}
 
 	dprintk(tag,
-		"%s frpc handle %#x session count %d refcount %d smem_count %d",
-		frpc_node->handle, frpc_node->session_cnt, atomic_read(&frpc_node->refcount),
-		atomic_read(&frpc_node->smem_count));
+		"%s frpc handle %#x session count %d refcount %d smem_count %d\n",
+		__func__, frpc_node->handle, frpc_node->session_cnt,
+		atomic_read(&frpc_node->refcount), atomic_read(&frpc_node->smem_count));
+
+	return 0;
+}
+
+int cvp_print_iova_frpc(struct cvp_dsp_fastrpc_driver_entry *frpc_node)
+{
+	if (!frpc_node) {
+		dprintk(CVP_ERR, "%s invalid frpc node %pK\n", __func__, frpc_node);
+		return -EINVAL;
+	}
+
+	cvp_print_frpc_node(CVP_ERR, frpc_node);
+	msm_cvp_print_frpc_bufs(frpc_node, CVP_ERR, false);
 
 	return 0;
 }
