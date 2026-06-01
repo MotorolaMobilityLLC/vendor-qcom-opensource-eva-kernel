@@ -15,6 +15,6 @@ def define_pebble():
             "TARGET_MMRM_ENABLE",
             "CONFIG_EVA_ART",
             #"TARGET_PRESIL_ENABLE",
-            #"CONFIG_MSM_MMRM"
+            "CONFIG_MSM_MMRM"
         ],
     )
