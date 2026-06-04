@@ -108,6 +108,7 @@ def define_target_variant_modules(target, variant, registry, modules, config_opt
                 "//soc-repo:{}_{}/drivers/soc/qcom/mem_buf/mem_buf_dev".format(target, variant),
                 "//soc-repo:{}_{}/drivers/virt/gunyah/gh_rm_drv".format(target, variant),
                 "//soc-repo:{}_{}/drivers/virt/gunyah/gh_msgq".format(target, variant),
+		"//soc-repo:{}/drivers/iommu/qcom_iommu_util".format(kernel_build),
                 ],
              "//build/kernel/kleaf:socrepo_false":["//msm-kernel:all_headers"],
         })
@@ -121,6 +122,7 @@ def define_target_variant_modules(target, variant, registry, modules, config_opt
                 "//soc-repo:{}_{}/drivers/soc/qcom/mem_buf/mem_buf_dev".format(target, variant),
                 "//soc-repo:{}_{}/drivers/virt/gunyah/gh_rm_drv".format(target, variant),
                 "//soc-repo:{}_{}/drivers/virt/gunyah/gh_msgq".format(target, variant),
+		"//soc-repo:{}/drivers/iommu/qcom_iommu_util".format(kernel_build),
                 ],
              "//build/kernel/kleaf:socrepo_false":["//msm-kernel:all_headers"],
         })
