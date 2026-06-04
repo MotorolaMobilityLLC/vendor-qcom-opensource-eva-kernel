@@ -40,6 +40,7 @@ int cvp_comm_release_persist_buffers(struct msm_cvp_inst *inst);
 int msm_cvp_noc_error_info(struct msm_cvp_core *core);
 int cvp_print_inst(u32 tag, struct msm_cvp_inst *inst);
 int cvp_print_iova(struct msm_cvp_core *core);
+int cvp_print_iova_frpc(struct cvp_dsp_fastrpc_driver_entry *frpc_node);
 unsigned long long get_aon_time(void);
 void handle_session_error(enum hal_command_response cmd, void *data);
 void handle_session_timeout(struct msm_cvp_inst *inst, bool stop_required);

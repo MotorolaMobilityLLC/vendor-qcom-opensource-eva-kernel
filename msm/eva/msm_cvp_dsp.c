@@ -1431,6 +1431,16 @@ static void eva_fastrpc_driver_unregister(uint32_t handle, bool force_exit)
 			cvp_kmem_cache_free(&cvp_driver->buf_cache, cbuf);
 		}
 
+		if (atomic_read(&frpc_node->smem_count) > 0) {
+			dprintk(CVP_WARN, "DSP PD closed with %d unmapped smems\n",
+					atomic_read(&frpc_node->smem_count));
+			core = cvp_driver->cvp_core;
+			core->smem_leak_count += atomic_read(&frpc_node->smem_count);
+
+			cvp_print_iova_frpc(frpc_node);
+			msm_cvp_bug_on(!msm_cvp_iova_leak_recovery, false);
+		}
+
 		DEINIT_MSM_CVP_LIST(&frpc_node->dsp_sessions);
 		DEINIT_MSM_CVP_LIST(&frpc_node->cvpdspbufs);
 
@@ -1438,15 +1448,6 @@ static void eva_fastrpc_driver_unregister(uint32_t handle, bool force_exit)
 		mutex_lock(&me->driver_name_lock);
 		eva_fastrpc_driver_release_name(frpc_node);
 		mutex_unlock(&me->driver_name_lock);
-		if (atomic_read(&frpc_node->smem_count) > 0) {
-			dprintk(CVP_WARN, "DSP PD closed with %d unmapped smems\n",
-					atomic_read(&frpc_node->smem_count));
-			core = cvp_driver->cvp_core;
-			core->smem_leak_count += atomic_read(&frpc_node->smem_count);
-
-			cvp_print_iova(core);
-			msm_cvp_bug_on(!msm_cvp_iova_leak_recovery, false);
-		}
 		kfree(frpc_node);
 		frpc_node = NULL;
 	} else {
