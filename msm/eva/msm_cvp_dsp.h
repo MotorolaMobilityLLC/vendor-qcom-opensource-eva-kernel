@@ -322,6 +322,7 @@ struct cvp_dsp_fastrpc_driver_entry {
 	struct cvp_frame_bufs unused_dsp_bufs;
 	atomic_t smem_count;
 	atomic_t dsp_usage;
+	atomic_t tearing_down;
 };
 
 struct cvp_dsp_apps {

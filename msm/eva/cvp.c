@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.​
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/debugfs.h>
@@ -69,17 +69,43 @@ static unsigned int cvp_poll(struct file *filp, struct poll_table_struct *p)
 {
 	int rc = 0;
 	struct msm_cvp_inst *inst = filp->private_data;
+	struct msm_cvp_core *core;
 	unsigned long flags = 0;
 
-	poll_wait(filp, &inst->event_handler.wq, p);
+	if (!inst || !inst->core) {
+		dprintk(CVP_ERR, "%s: invalid instance\n", __func__);
+		return POLLERR;
+	}
 
-	spin_lock_irqsave(&inst->event_handler.lock, flags);
-	if (inst->event_handler.event == EVA_EVENT)
-		rc |= POLLPRI;
-	if (inst->event_handler.event == CVP_DUMP_EVENT)
-		rc |= POLLIN;
-	inst->event_handler.event = CVP_NO_EVENT;
-	spin_unlock_irqrestore(&inst->event_handler.lock, flags);
+	core = inst->core;
+
+	if (inst->is_daemon) {
+		/* Daemon polls from core-level event handler */
+		poll_wait(filp, &core->daemon_event_handler.wq, p);
+
+		spin_lock_irqsave(&core->daemon_event_handler.lock, flags);
+		if (core->daemon_event_handler.event == EVA_EVENT)
+			rc |= POLLPRI;
+		if (core->daemon_event_handler.event == CVP_DUMP_EVENT)
+			rc |= POLLIN;
+
+		/* Only clear event if queue is empty */
+		if (list_empty(&core->daemon_error_queue))
+			core->daemon_event_handler.event = CVP_NO_EVENT;
+
+		spin_unlock_irqrestore(&core->daemon_event_handler.lock, flags);
+	} else {
+		/* Regular instance polls from instance-level event handler */
+		poll_wait(filp, &inst->event_handler.wq, p);
+
+		spin_lock_irqsave(&inst->event_handler.lock, flags);
+		if (inst->event_handler.event == EVA_EVENT)
+			rc |= POLLPRI;
+		if (inst->event_handler.event == CVP_DUMP_EVENT)
+			rc |= POLLIN;
+		inst->event_handler.event = CVP_NO_EVENT;
+		spin_unlock_irqrestore(&inst->event_handler.lock, flags);
+	}
 
 	return rc;
 }
@@ -136,6 +162,13 @@ static int msm_cvp_initialize_core(struct platform_device *pdev,
 	mutex_init(&core->clk_lock);
 	mutex_init(&core->idr_lock);
 	idr_init(&core->sess_idr);
+
+	spin_lock_init(&core->daemon_event_handler.lock);
+	core->daemon_event_handler.event = CVP_NO_EVENT;
+	init_waitqueue_head(&core->daemon_event_handler.wq);
+	INIT_LIST_HEAD(&core->daemon_error_queue);
+	spin_lock_init(&core->daemon_error_queue_lock);
+	core->daemon_available = false;
 
 	core->state = CVP_CORE_UNINIT;
 	for (i = SYS_MSG_INDEX(SYS_MSG_START);

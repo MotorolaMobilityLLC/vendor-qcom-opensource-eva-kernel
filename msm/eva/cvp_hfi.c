@@ -4827,6 +4827,14 @@ static int __iris_power_on(struct iris_hfi_device *device)
 	if (rc)
 		goto fail_enable_controller;
 
+	/*Do not access registers before this point!*/
+	device->power_enabled = true;
+	core = cvp_driver->cvp_core;
+
+	/* Enable CPU NOC error logger */
+	__write_register(device, CVP_NOC_SBM_FAULTINEN0_LOW, 0x1);
+	__write_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS, 0x3);
+
 	rc = call_iris_op(device, power_on_core, device);
 	if (rc)
 		goto fail_enable_core;
@@ -4840,13 +4848,7 @@ static int __iris_power_on(struct iris_hfi_device *device)
 		dprintk(CVP_PWR, "Done with scaling\n");
 	}
 
-	/*Do not access registers before this point!*/
-	device->power_enabled = true;
-	core = cvp_driver->cvp_core;
 #ifndef USE_PRESIL42
-	/* Thomas input to debug CPU NoC hang */
-	__write_register(device, CVP_NOC_SBM_FAULTINEN0_LOW, 0x1);
-	__write_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS, 0x3);
 
 	/* Send TCSR SOC VERSION to FW: TCSR_SOC_HW_VERSION */
 	/*
