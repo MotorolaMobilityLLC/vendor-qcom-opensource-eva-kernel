@@ -76,10 +76,75 @@ static void __check_tensilica_in_reset_hawi(struct iris_hfi_device *device)
 	dprintk(CVP_WARN, "tensilica xtss_reset_ro %#x\n", xtss_reset_ro);
 }
 
+static void __deassert_xtensa(struct iris_hfi_device *device)
+{
+	int rc;
+
+	rc = __tzbsp_set_cvp_state(TZ_SUBSYS_STATE_SUSPEND);
+	if (rc)
+		dprintk(CVP_WARN, "Failed to suspend cvp FW%d\n", rc);
+}
+
+static void eva_top_partial_reset_sequence(struct iris_hfi_device *device)
+{
+	u32 count = 0, max_count = 0;
+	u32 ack;
+
+	/* Step 2 - Select Top Partial Reset */
+	__write_register(device, CVP_NOC_RESET_REQ, 0xFFFF0000);
+
+	/* Step 3 - Enable REQ and wait for ACK */
+	__write_register(device, CVP_NOC_RESET_REQ, 0xFFFF5A3F);
+
+	while (count < max_count) {
+		ack = __read_register(device, CVP_NOC_RESET_ACK);
+		if (ack == 0x5A3F)
+			break;
+		count++;
+	}
+
+	if (count == max_count) {
+		dprintk(CVP_WARN, "%s, En CVP_NOC_Reset_Ack: ack %x (count %d)\n",
+		__func__, ack, count);
+	}
+
+	count = 0;
+
+	/* Step 4a - Assert Partial Reset Sync Reset */
+	__write_register(device, CVP_NOC_RESET_SYNCRST, 0x5A3F);
+
+	/* Step 4b - De-assert Partial Reset Sync Reset */
+	__write_register(device, CVP_NOC_RESET_SYNCRST, 0x0);
+
+	/* Step 5 - Disable REQ and wait for ACK */
+	__write_register(device, CVP_NOC_RESET_REQ, 0xFFFF0000);
+
+	while (count < max_count) {
+		ack = __read_register(device, CVP_NOC_RESET_ACK);
+		if (ack == 0x0)
+			break;
+		count++;
+	}
+
+	if (count == max_count) {
+		dprintk(CVP_WARN, "%s, Dis CVP_NOC_Reset_Ack: ack %x (count %d)\n",
+		__func__, ack, count);
+	}
+
+	/* Step 6 - Wrap Up */
+	__write_register(device, CVP_NOC_RESET_REQ, 0xFFFF0000);
+	__write_register(device, CVP_NOC_RESET_REQ, 0x0);
+}
+
 static void __enter_cpu_noc_lpi(struct iris_hfi_device *device,
 				enum enter_noc_lpi_caller caller)
 {
 	u32 lpi_status, count = 0, max_count = 2000;
+
+	/* Clear CPU NOC Errlogger */
+	__write_register(device, CVP_NOC_ERR_ERRCLR_LOW_OFFS, 0x1);
+	usleep_range(50, 100);
+	__write_register(device, CVP_NOC_ERR_ERRCLR_LOW_OFFS, 0x0);
 
 	/* HPG Section 3.7 Step 5 */
 	__write_register(device, CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x1);
@@ -350,24 +415,36 @@ static int __exit_cvp_noc_low_power_mode(struct iris_hfi_device *device)
 
 static void __clean_core_noc_transcations(struct iris_hfi_device *device)
 {
-	u32 val = 0, count = 0, max_count = 10;
+	u32 val = 0, count = 0, max_count = 100;
 	u32 lpi_status;
 
+	/* Cleaning the CX/MM QRequest set by FW if already */
+	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x0);
+	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x0);
+
+	/* Clear MM NOC Error Logger */
+	__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x1);
+	__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x0);
+
+
 	/* HPG Section 6.19.1 */
-
-	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x1);
-
 	while (count < max_count) {
+
+		__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x1);
+		usleep_range(50, 100);
 		lpi_status = __read_register(device, CVP_WRAPPER_CVP_NOC_LPI_STATUS);
+
 		if ((lpi_status & 0x1) && !(lpi_status >> 1 & 0x1))
 			break;
 		if ((lpi_status >> 1) & 0x1) {
 			val = __read_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL);
 			val = val & (~0x01);
-			 __write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, val);
-			usleep_range(50, 100);
-			val = val | 0x1;
 			__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, val);
+			/* Clear MM NOC Error Logger */
+			__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x1);
+			__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x0);
+			usleep_range(5, 10);
+
 		}
 
 		count++;
@@ -376,16 +453,27 @@ static void __clean_core_noc_transcations(struct iris_hfi_device *device)
 	if (count == max_count) {
 		dprintk(CVP_ERR, "%s, CVP_NOC_MM Noc: lpi_status %x (count %d)\n",
 		__func__, lpi_status, count);
+		call_iris_op(device, print_sbm_regs, device);
 	}
 
 	count = 0;
 
 	/* HPG Section 6.19.2 */
+	/* Cleaning the CX/MM QRequest set by MM/FW if already */
+	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x0);
+	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x0);
+	__write_register(device, CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x0);
+
+	__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x1);
+	__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x0);
 
 	if (!device->res->core_noc_cx_pd_disable) {
-		__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x1);
 
 		while (count < max_count) {
+			/* Clear MM NOC Error Logger */
+
+			__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x1);
+			usleep_range(50, 100);
 			lpi_status = __read_register(device,
 				CVP_WRAPPER_CVP_NOC_CX_LPI_STATUS);
 			if ((lpi_status & 0x1) && !(lpi_status >> 1 & 0x1))
@@ -394,11 +482,10 @@ static void __clean_core_noc_transcations(struct iris_hfi_device *device)
 				val = __read_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL);
 				val = val & (~0x01);
 				__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, val);
-				usleep_range(50, 100);
-				val = val | 0x1;
-				__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, val);
+				__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x1);
+				__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x0);
+				usleep_range(5, 10);
 			}
-
 			count++;
 		}
 
@@ -407,7 +494,12 @@ static void __clean_core_noc_transcations(struct iris_hfi_device *device)
 	if (count == max_count) {
 		dprintk(CVP_ERR, "%s, CVP_NOC_CX Noc: lpi_status %x (count %d)\n",
 		__func__, lpi_status, count);
+		call_iris_op(device, print_sbm_regs, device);
 	}
+
+	/* Cleaning the CX/MM QRequest set by MM/FW if already */
+	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x1);
+	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x1);
 
 }
 
@@ -771,6 +863,8 @@ static int __power_off_core_hawi(struct iris_hfi_device *device)
 	u32 max_count = 10;
 	u32 core, core_mm_noc, core_cx_noc = 0;
 
+	__deassert_xtensa(device);
+
 	core = __read_register(device, CVP_CC_MVS0_GDSCR);
 	core_mm_noc = __read_register(device, CVP_CC_MM_INT_GDSCR);
 	core_cx_noc = __read_register(device, CVP_CC_AXI0_CX_INT_GDSCR);
@@ -781,6 +875,7 @@ static int __power_off_core_hawi(struct iris_hfi_device *device)
 		 * Take back control of Core
 		 * Set SW_COLLAPSE = 0 and HW_CONTROL = 0
 		 */
+		 dprintk(CVP_PWR, "FW Turned off Core, driver taking control\n");
 
 		if (__take_back_core_control(device)) {
 			/*
@@ -800,6 +895,7 @@ static int __power_off_core_hawi(struct iris_hfi_device *device)
 		 * Assert Qreq and wait for QAccept
 		 * And bring back under Driver Control
 		 */
+		 dprintk(CVP_PWR, "Core still ON, driver taking control\n");
 		__clean_core_noc_transcations(device);
 		if (__take_back_core_control(device)) {
 			dprintk(CVP_WARN, "Failed to power off EVA Core\n", value);
@@ -1007,79 +1103,135 @@ static int __power_off_controller_hawi(struct iris_hfi_device *device)
 
 static void __print_sidebandmanager_regs_hawi(struct iris_hfi_device *device)
 {
-	u32 sbm_ln0_low, axi_cbcr, val;
-	u32 main_sbm_ln0_low = 0xdeadbeef, main_sbm_ln0_high = 0xdeadbeef;
-	u32 main_sbm_ln1_high = 0xdeadbeef, cpu_cs_x2rpmh;
+	u32 val;
 
-	sbm_ln0_low = __read_register(device, CVP_NOC_SBM_SENSELN0_LOW);
+	/* Deassert NOC LPI Control before NOC and SBM reg space access */
+	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x0);
+	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x0);
 
-	cpu_cs_x2rpmh = __read_register(device, CVP_CPU_CS_X2RPMh);
-
-	__write_register(device, CVP_CPU_CS_X2RPMh,
-			 (cpu_cs_x2rpmh | CVP_CPU_CS_X2RPMh_SWOVERRIDE_BMSK));
-	usleep_range(500, 1000);
-	val = __read_register(device, CVP_CPU_CS_X2RPMh);
-	dprintk(CVP_REG, "CVP_CPU_CS_X2RPMh %#x\n", val);
-	val = __read_register(device, CVP_CPU_CS_X2RPMh_STATUS);
-	dprintk(CVP_REG, "CVP_CPU_CS_X2RPMh_STATUS %#x\n", val);
-
-	cpu_cs_x2rpmh = __read_register(device, CVP_CPU_CS_X2RPMh);
-	if (!(cpu_cs_x2rpmh & CVP_CPU_CS_X2RPMh_SWOVERRIDE_BMSK)) {
-		dprintk(CVP_WARN, "failed set CVP_CPU_CS_X2RPMH mask %x\n",
-			cpu_cs_x2rpmh);
-		goto exit;
+	/* EVA CC Clocks */
+	val = __read_register(device, CVP_CC_MVS0_GDSCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_GDSCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MM_INT_GDSCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MM_INT_GDSCR: 0x%x", __func__, val);
+	if (!device->res->core_noc_cx_pd_disable) {
+		val = __read_register(device, CVP_CC_AXI0_CX_INT_GDSCR);
+		dprintk(CVP_ERR, "%s, CVP_CC_AXI0_CX_INT_GDSCR: 0x%x", __func__, val);
 	}
 
-	axi_cbcr = __read_gcc_register(device, CVP_GCC_EVA_AXI0_CBCR);
-	if (axi_cbcr & 0x80000000) {
-		dprintk(CVP_WARN, "failed to turn on AXI clock %x\n", axi_cbcr);
-		goto exit;
-	}
+	val = __read_register(device, CVP_CC_MVS0_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MVS0C_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_CBCR: 0x%x", __func__, val);
 
-	/* Added by Thomas to debug CPU NoC hang */
-	val = __read_register(device, CVP_NOC_ERR_ERRVLD_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRVLD_LOW %#x\n", val);
+	val = __read_register(device, CVP_CC_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_TS_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_TS_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_SLEEP_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_SLEEP_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_AHB_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_AHB_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_DBGCH_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_DBGCH_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MVS0C_FREERUN_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_FREERUN_CBCR: 0x%x", __func__, val);
 
-	val = __read_register(device, CVP_NOC_SBM_FAULTINSTATUS0_LOW);
-	dprintk(CVP_ERR, "CVP_NOC_SBM_FAULTINSTATUS0_LOW %#x\n", val);
+	val = __read_register(device, CVP_CC_CX_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CX_DBGCH_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_DBGCH_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CX_AXI0_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_AXI0_CBCR: 0x%x", __func__, val);
 
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRLOG0_LOW %#x\n", val);
-
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRLOG0_HIGH %#x\n", val);
-
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRLOG1_LOW %#x\n", val);
-
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRLOG1_HIGH %#x\n", val);
-
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRLOG2_LOW %#x\n", val);
-
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRLOG2_HIGH %#x\n", val);
-
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRLOG3_LOW %#x\n", val);
-
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERL_MAIN_ERRLOG3_HIGH %#x\n", val);
-
-	main_sbm_ln0_low =
+	val = __read_register(device, CVP_NOC_A_NIU_DECCTL_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_A_NIU_DECCTL_LOW: 0x%x", val);
+	val = __read_register(device, CVP_NOC_A_NIU_ENCCTL_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_A_NIU_ENCCTL_LOW: 0x%x", val);
+	val = __read_register(device, CVP_NOC_B_NIU_DECCTL_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_B_NIU_DECCTL_LOW: 0x%x", val);
+	val = __read_register(device, CVP_NOC_B_NIU_ENCCTL_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_B_NIU_ENCCTL_LOW: 0x%x", val);
+	val = __read_register(device,
+			      CVP_NOC_MAIN_SIDEBANDMANAGER_FAULTINEN0_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_FAULTINEN0_LOW: 0x%x",
+		val);
+	val =
 	    __read_register(device, CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN0_LOW);
-	main_sbm_ln0_high =
+	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN0_LOW: 0x%x",
+		val);
+	val =
 	    __read_register(device, CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN0_HIGH);
-	main_sbm_ln1_high =
+	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN0_HIGH: 0x%x",
+		val);
+	val =
+	    __read_register(device, CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN1_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN1_LOW: 0x%x",
+		val);
+	val =
 	    __read_register(device, CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN1_HIGH);
+	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN1_HIGH: 0x%x",
+		val);
+	val =
+	    __read_register(device, CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN2_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN2_LOW: 0x%x",
+		val);
 
-exit:
-	cpu_cs_x2rpmh = cpu_cs_x2rpmh & (~CVP_CPU_CS_X2RPMh_SWOVERRIDE_BMSK);
-	__write_register(device, CVP_CPU_CS_X2RPMh, cpu_cs_x2rpmh);
-	dprintk(CVP_WARN, "Sidebandmanager regs %x %x %x %x %x\n", sbm_ln0_low,
-		main_sbm_ln0_low, main_sbm_ln0_high, main_sbm_ln1_high,
-		cpu_cs_x2rpmh);
+	dprintk(CVP_ERR, "Dumping CPU NoC registers\n");
+	val = __read_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_MAINCTL_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRVLD_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRVLD_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_HIGH_OFFS: 0x%x", val);
+
+	dprintk(CVP_ERR, "Dumping Core NoC registers\n");
+	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC__CORE_ERL_MAIN_SWID_LOW: 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_SWID_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_MAINCTL_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_MAINCTL_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRVLD_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRVLD_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRCLR_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_LOW_OFFS);
+	dprintk(CVP_ERR, "CCVP_NOC_CORE_ERL_MAIN_ERRLOG3_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG3_HIGH 0x%x", val);
+
+	/* Assert NOC LPI Control before NOC and SBM reg space access */
+	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x1);
+	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x1);
 }
 
 
@@ -1231,6 +1383,120 @@ static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 	u32 val = 0, config;
 	int rc = 0;
 
+	dprintk(CVP_ERR, "%s, Before Apps Core Control", __func__);
+
+	val = __read_register(device, CVP_CC_MVS0_GDSCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_GDSCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MM_INT_GDSCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MM_INT_GDSCR: 0x%x", __func__, val);
+	if (!device->res->core_noc_cx_pd_disable) {
+		val = __read_register(device, CVP_CC_AXI0_CX_INT_GDSCR);
+		dprintk(CVP_ERR, "%s, CVP_CC_AXI0_CX_INT_GDSCR: 0x%x", __func__, val);
+	}
+
+	val = __read_register(device, CVP_CC_MVS0_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MVS0C_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_CBCR: 0x%x", __func__, val);
+
+	val = __read_register(device, CVP_CC_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_TS_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_TS_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_SLEEP_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_SLEEP_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_AHB_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_AHB_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_DBGCH_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_DBGCH_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MVS0C_FREERUN_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_FREERUN_CBCR: 0x%x", __func__, val);
+
+	val = __read_register(device, CVP_CC_CX_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CX_DBGCH_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_DBGCH_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CX_AXI0_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_AXI0_CBCR: 0x%x", __func__, val);
+
+	val = __read_gcc_register(device, CVP_GCC_EVA_AXI0_CBCR);
+	dprintk(CVP_ERR, "CVP_GCC_EVA_AXI0_CBCR: %x\n", val);
+	val = __read_gcc_register(device, CVP_GCC_EVA_AXI0C_CBCR);
+	dprintk(CVP_ERR, "CVP_GCC_EVA_AXI0C_CBCR: %x\n", val);
+	val = __read_gcc_register(device, CVP_GCC_EVA_AHB_CBCR);
+	dprintk(CVP_ERR, "CVP_GCC_EVA_AHB_CBCR: %x\n", val);
+	val = __read_gcc_register(device, CVP_GCC_EVA_XO_CBCR);
+	dprintk(CVP_ERR, "CVP_GCC_EVA_XO_CBCR: %x\n", val);
+
+	rc = __take_back_core_control(device);
+
+	if (rc)
+		dprintk(CVP_ERR, "%s, Failed to get Apps Core Control", __func__, val);
+
+	dprintk(CVP_ERR, "%s, After Apps Core Control", __func__);
+
+	val = __read_register(device, CVP_CC_MVS0_GDSCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_GDSCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MM_INT_GDSCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MM_INT_GDSCR: 0x%x", __func__, val);
+	if (!device->res->core_noc_cx_pd_disable) {
+		val = __read_register(device, CVP_CC_AXI0_CX_INT_GDSCR);
+		dprintk(CVP_ERR, "%s, CVP_CC_AXI0_CX_INT_GDSCR: 0x%x", __func__, val);
+	}
+
+	val = __read_register(device, CVP_CC_MVS0_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MVS0C_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_CBCR: 0x%x", __func__, val);
+
+	val = __read_register(device, CVP_CC_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_TS_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_TS_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_SLEEP_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_SLEEP_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_AHB_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_AHB_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_DBGCH_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_DBGCH_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_MVS0C_FREERUN_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_FREERUN_CBCR: 0x%x", __func__, val);
+
+	val = __read_register(device, CVP_CC_CX_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CX_DBGCH_XO_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_DBGCH_XO_CBCR: 0x%x", __func__, val);
+	val = __read_register(device, CVP_CC_CX_AXI0_CBCR);
+	dprintk(CVP_ERR, "%s, CVP_CC_CX_AXI0_CBCR: 0x%x", __func__, val);
+
+	val = __read_gcc_register(device, CVP_GCC_EVA_AXI0_CBCR);
+	dprintk(CVP_ERR, "CVP_GCC_EVA_AXI0_CBCR: %x\n", val);
+	val = __read_gcc_register(device, CVP_GCC_EVA_AXI0C_CBCR);
+	dprintk(CVP_ERR, "CVP_GCC_EVA_AXI0C_CBCR: %x\n", val);
+	val = __read_gcc_register(device, CVP_GCC_EVA_AHB_CBCR);
+	dprintk(CVP_ERR, "CVP_GCC_EVA_AHB_CBCR: %x\n", val);
+	val = __read_gcc_register(device, CVP_GCC_EVA_XO_CBCR);
+	dprintk(CVP_ERR, "CVP_GCC_EVA_XO_CBCR: %x\n", val);
+
+	/*
+	 * NOC Space can be accessed only after this deassert Step
+	 * After taking back control
+	 * If deassert step is missed then AHB Hang
+	 */
+
+	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x0);
+	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x0);
+
+	__deassert_xtensa(device);
+	dprintk(CVP_ERR, "%s, Tensilica deasserted", __func__);
+
+	eva_top_partial_reset_sequence(device);
+	dprintk(CVP_ERR, "%s, EVA Top partial sequence done", __func__);
+
 	val = __read_register(device, CVP_NOC_A_NIU_DECCTL_LOW);
 	dprintk(CVP_ERR, "CVP_NOC_A_NIU_DECCTL_LOW: 0x%x", val);
 	val = __read_register(device, CVP_NOC_A_NIU_ENCCTL_LOW);
@@ -1314,58 +1580,12 @@ static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 	__print_reg_details_errlog3_low_hawi(val);
 	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_HIGH_OFFS);
 	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG3_HIGH 0x%x", val);
-	__write_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS, 0x1);
 
 	__clean_core_noc_transcations(device);
-
-	rc = __take_back_core_control(device);
-
-	if (rc)
-		dprintk(CVP_ERR, "%s, Failed to get Apps Core Control", __func__, val);
-
-	val = __read_register(device, CVP_CC_MVS0_GDSCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_GDSCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_MM_INT_GDSCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_MM_INT_GDSCR: 0x%x", __func__, val);
-	if (!device->res->core_noc_cx_pd_disable) {
-		val = __read_register(device, CVP_CC_AXI0_CX_INT_GDSCR);
-		dprintk(CVP_ERR, "%s, CVP_CC_AXI0_CX_INT_GDSCR: 0x%x", __func__, val);
-	}
-
-	val = __read_register(device, CVP_CC_MVS0_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_MVS0_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_MVS0C_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_CBCR: 0x%x", __func__, val);
-
-	val = __read_register(device, CVP_CC_XO_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_XO_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_TS_XO_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_TS_XO_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_SLEEP_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_SLEEP_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_AHB_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_AHB_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_DBGCH_XO_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_DBGCH_XO_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_CC_MVS0C_CTL_FREERUN_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_MVS0C_FREERUN_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_MVS0C_FREERUN_CBCR: 0x%x", __func__, val);
-
-	val = __read_register(device, CVP_CC_CX_XO_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_CX_XO_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_CX_DBGCH_XO_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_CX_DBGCH_XO_CBCR: 0x%x", __func__, val);
-	val = __read_register(device, CVP_CC_CX_AXI0_CBCR);
-	dprintk(CVP_ERR, "%s, CVP_CC_CX_AXI0_CBCR: 0x%x", __func__, val);
 
 	config = __read_register(device, CVP_WRAPPER_CORE_CLOCK_CONFIG);
 	dprintk(CVP_ERR, "%s, CVP_WRAPPER_CORE_CLOCK_CONFIG: 0x%x", __func__,
 		config);
-	if (config) {
-		dprintk(CVP_PWR, "core clock config not enabled\n");
-		__write_register(device, CVP_WRAPPER_CORE_CLOCK_CONFIG, 0);
-	}
 
 #endif
 }
