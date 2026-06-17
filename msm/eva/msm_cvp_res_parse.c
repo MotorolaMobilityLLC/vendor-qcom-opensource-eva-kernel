@@ -1200,7 +1200,6 @@ remove_cb:
 	return rc;
 }
 
-#if (KERNEL_VERSION(6, 18, 0) > LINUX_VERSION_CODE)
 static int msm_cvp_smmu_fault_handler(struct iommu_domain *domain,
 		struct device *dev, unsigned long iova, int flags, void *token)
 {
@@ -1232,7 +1231,6 @@ static int msm_cvp_smmu_fault_handler(struct iommu_domain *domain,
 	 */
 	return -ENOSYS;
 }
-#endif
 
 static int msm_cvp_populate_context_bank(struct device *dev,
 		struct msm_cvp_core *core)
@@ -1317,10 +1315,8 @@ static int msm_cvp_populate_context_bank(struct device *dev,
 		goto err_setup_cb;
 	}
 
-#if (KERNEL_VERSION(6, 18, 0) > LINUX_VERSION_CODE)
 	iommu_set_fault_handler(cb->domain,
 		msm_cvp_smmu_fault_handler, (void *)core);
-#endif
 
 	return 0;
 
