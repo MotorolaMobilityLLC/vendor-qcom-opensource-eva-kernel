@@ -1457,18 +1457,6 @@ static int msm_cvp_session_add_smem(struct msm_cvp_inst *inst,
 			dprintk(CVP_MEM,
 				"%s: fd %d, dma_buf %#llx, smem->refcount %d\n",
 				__func__, smem->fd, smem->dma_buf, atomic_read(&smem->refcount));
-			/*
-			 * Cache is full and all mappings are in use (refcount > 0).
-			 * The IOVA threshold check below is never reached via the
-			 * normal success path, so trigger cleanup here explicitly.
-			 * Without this, iova_cleanup_work is never scheduled when
-			 * the watermark is above IOVA_THRESHOLD and the cache is
-			 * saturated, leading to IOVA exhaustion.
-			 */
-			if (atomic_read(&core->va_watermark) > IOVA_THRESHOLD) {
-				if (!work_pending(&core->iova_cleanup_work))
-					schedule_work(&core->iova_cleanup_work);
-			}
 			return -ENOMEM;
 		}
 		else
@@ -1494,7 +1482,7 @@ void msm_cvp_iova_cleanup_handler(struct work_struct *work)
 {
 	CVPKERNEL_ATRACE_BEGIN("msm_cvp_cleanup_handler");
 	struct msm_cvp_core *core;
-	struct msm_cvp_inst *inst = NULL, *inst_temp, *inst_max_usage;
+	struct msm_cvp_inst *inst = NULL, *inst_temp;
 	int freed_mappings = 0;
 
 	if (!work)
@@ -1511,15 +1499,10 @@ void msm_cvp_iova_cleanup_handler(struct work_struct *work)
 
 	mutex_lock(&core->lock);
 	list_for_each_entry_safe(inst, inst_temp, &core->instances, list) {
-		if (inst != NULL) {
-			if (!inst_max_usage || atomic_read(&inst->va_inst_watermark)
-					> atomic_read(&inst_max_usage->va_inst_watermark))
-				inst_max_usage = inst;
-		}
+            freed_mappings += msm_cvp_free_unused_mapping(inst);
 	}
 	mutex_unlock(&core->lock);
 
-	freed_mappings = msm_cvp_free_unused_mapping(inst_max_usage);
 	CVPKERNEL_ATRACE_END("msm_cvp_cleanup_handler");
 
 	dprintk(CVP_WARN,

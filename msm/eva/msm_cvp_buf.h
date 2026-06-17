@@ -19,7 +19,7 @@
 #ifdef USE_PRESIL42
 #define IOVA_THRESHOLD 0x30000000
 #else
-#define IOVA_THRESHOLD 1610612736
+#define IOVA_THRESHOLD 2147483648
 #endif
 #define IS_CVP_BUF_VALID(buf, smem) \
 	((buf->size <= smem->size) && \
