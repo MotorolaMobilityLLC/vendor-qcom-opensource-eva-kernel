@@ -15,32 +15,31 @@
 #include "msm_cvp_debug.h"
 #include <linux/delay.h>
 
-static const char *const mid_names_hawi[25] = {
-	"CVP_FW",
-	"ARP_DATA",
-	"CDM_DATA",
-	"Invalid",
-	"CVP_MPU_PIXEL",
-	"CVP_MPU_NON_PIXEL",
-	"Invalid",
-	"Invalid",
-	"CVP_FDU_PIXEL",
-	"CVP_FDU_NON_PIXEL",
-	"Invalid",
-	"Invalid",
-	"CVP_GCE_PIXEL",
-	"CVP_GCE_NON_PIXEL",
-	"Invalid",
-	"Invalid",
-	"CVP_TOF_PIXEL",
-	"CVP_TOF_NON_PIXEL",
-	"Invalid",
-	"Invalid",
-	"Invalid",
-	"Invalid",
-	"Invalid",
-	"Invalid",
-	"CVP_RGE_NON_PIXEL",
+static const struct {
+	const char *core;
+	const char *noc_port;
+} initid_map_hawi[10] = {
+	[0] = { "mpu", "mpu_rd" },
+	[1] = { "gce", "gce_rd" },
+	[2] = { "fdx", "fdx_rd" },
+	[3] = { "mpu", "mpu_wr" },
+	[4] = { "mpu", "mpu_wr" },
+	[5] = { "gce", "gce_wr" },
+	[6] = { "fdx", "fdx_wr" },
+	[7] = { "gce", "gce_cdm" },
+	[8] = { "fdx", "fdx_cdm" },
+	[9] = { "mpu", "mpu_cdm" },
+};
+
+static const char *const opc_names_hawi[8] = {
+	"RDI (Incremental read)",
+	"WRI (Incremental write)",
+	"RDE (Exclusive read)",
+	"WRE (Exclusive write)",
+	"CTL (Control)",
+	"WRO (Ordered write)",
+	"RDW (Read wrap)",
+	"ATOM (Atomic read-write)",
 };
 
 int set_hawi_hal_functions(void);
