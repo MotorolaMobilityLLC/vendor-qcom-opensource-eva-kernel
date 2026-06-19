@@ -16,6 +16,9 @@
 #include "msm_cvp_res_parse.h"
 #include "cvp_core_hfi.h"
 #include "soc/qcom/secure_buffer.h"
+#if (KERNEL_VERSION(6, 18, 0) <= LINUX_VERSION_CODE)
+#include <linux/qcom-iommu-util.h>
+#endif
 
 enum clock_properties {
 	CLOCK_PROP_HAS_SCALING = 1 << 0,
@@ -1315,8 +1318,13 @@ static int msm_cvp_populate_context_bank(struct device *dev,
 		goto err_setup_cb;
 	}
 
+#if (KERNEL_VERSION(6, 18, 0) > LINUX_VERSION_CODE)
 	iommu_set_fault_handler(cb->domain,
 		msm_cvp_smmu_fault_handler, (void *)core);
+#else
+	qcom_iommu_set_fault_handler(cb->domain,
+			msm_cvp_smmu_fault_handler, (void *)core);
+#endif
 
 	return 0;
 

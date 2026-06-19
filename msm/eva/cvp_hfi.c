@@ -31,6 +31,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/reset.h>
 #include <linux/pm_wakeup.h>
+#include <linux/iommu.h>
 #include "hfi_packetization.h"
 #include "msm_cvp_debug.h"
 #include "cvp_core_hfi.h"
@@ -1584,11 +1585,16 @@ dbg_error_null:
 	return rc;
 }
 
-static void __set_queue_hdr_defaults(struct cvp_hfi_queue_header *q_hdr)
+static void __set_queue_hdr_defaults(struct cvp_hfi_queue_header *q_hdr, int i)
 {
 	q_hdr->qhdr_status = 0x1;
 	q_hdr->qhdr_type = CVP_IFACEQ_DFLT_QHDR;
-	q_hdr->qhdr_q_size = CVP_IFACEQ_QUEUE_SIZE / 4;
+	if (i == CVP_IFACEQ_CMDQ_IDX)
+		q_hdr->qhdr_q_size = CVP_IFACEQ_CMD_QUEUE_SIZE / 4;
+	else if (i == CVP_IFACEQ_MSGQ_IDX)
+		q_hdr->qhdr_q_size = CVP_IFACEQ_MSG_QUEUE_SIZE / 4;
+	else if (i == CVP_IFACEQ_DBGQ_IDX)
+		q_hdr->qhdr_q_size = CVP_IFACEQ_DBG_QUEUE_SIZE / 4;
 	q_hdr->qhdr_pkt_size = 0;
 	q_hdr->qhdr_rx_wm = 0x1;
 	q_hdr->qhdr_tx_wm = 0x1;
@@ -1891,11 +1897,16 @@ static void __hfi_queue_init(struct iris_hfi_device *dev)
 			dev->iface_q_table.align_device_addr + offset;
 		iface_q->q_array.align_virtual_addr =
 			dev->iface_q_table.align_virtual_addr + offset;
-		iface_q->q_array.mem_size = CVP_IFACEQ_QUEUE_SIZE;
+		if (i == CVP_IFACEQ_CMDQ_IDX)
+			iface_q->q_array.mem_size = CVP_IFACEQ_CMD_QUEUE_SIZE;
+		else if (i == CVP_IFACEQ_MSGQ_IDX)
+			iface_q->q_array.mem_size = CVP_IFACEQ_MSG_QUEUE_SIZE;
+		else if (i == CVP_IFACEQ_DBGQ_IDX)
+			iface_q->q_array.mem_size = CVP_IFACEQ_DBG_QUEUE_SIZE;
 		offset += iface_q->q_array.mem_size;
 		iface_q->q_hdr = CVP_IFACEQ_GET_QHDR_START_ADDR(
 				dev->iface_q_table.align_virtual_addr, i);
-		__set_queue_hdr_defaults(iface_q->q_hdr);
+		__set_queue_hdr_defaults(iface_q->q_hdr, i);
 		spin_lock_init(&iface_q->hfi_lock);
 	}
 
@@ -3612,6 +3623,29 @@ static void print_msg_hdr(void *hdr)
 			new_hdr->header.client_data.kdata);
 }
 
+static bool msm_cvp_is_fault_handler_set(struct msm_cvp_core *core)
+{
+	bool is_fault_handler = true;
+	struct iommu_domain *domain;
+	struct context_bank_info *cb;
+
+	list_for_each_entry(cb, &core->resources.context_banks, list) {
+		domain = (struct iommu_domain *)cb->domain;
+
+		if (!domain) {
+			is_fault_handler = false;
+			break;
+		}
+
+		if (!domain->handler) {
+			is_fault_handler = false;
+			break;
+		}
+	}
+
+	return is_fault_handler;
+}
+
 int __response_handler(struct iris_hfi_device *device)
 {
 	struct msm_cvp_cb_info *packets;
@@ -3658,7 +3692,8 @@ int __response_handler(struct iris_hfi_device *device)
 					= SMMU_CORE_NOC_ERROR;
 #endif
 		}
-		msm_cvp_noc_handler(core);
+		if (!msm_cvp_is_fault_handler_set(core))
+			msm_cvp_noc_handler(core);
 	}
 
 	/* Bleed the msg queue dry of packets */
