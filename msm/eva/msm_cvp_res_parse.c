@@ -756,6 +756,9 @@ static int msm_cvp_load_PD_table(
 				goto err_has_hw_pc_alloc;
 			}
 
+			dprintk(CVP_PWR, "%s: HW PC for %s is %d",
+				__func__, pd_info->name, pd_info->has_hw_power_collapse);
+
 			pd_info->pd_device = dev_pm_domain_attach_by_name(&pdev->dev,
 									pd_info->name);
 			if (IS_ERR_OR_NULL(pd_info->pd_device)) {
