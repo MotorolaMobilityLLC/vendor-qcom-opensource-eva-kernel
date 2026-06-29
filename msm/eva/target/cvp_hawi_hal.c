@@ -905,10 +905,12 @@ static int __power_on_core_hawi(struct iris_hfi_device *device)
 		goto fail_enable_core_clk;
 	}
 
-	rc = msm_cvp_prepare_enable_clk(device, "cx_axi0_clk");
-	if (rc) {
-		dprintk(CVP_ERR, "Failed to enable cx_axi0_clk: %d\n", rc);
-		goto fail_enable_cx_axi0_clk;
+	if (!device->res->core_noc_cx_pd_disable) {
+		rc = msm_cvp_prepare_enable_clk(device, "cx_axi0_clk");
+		if (rc) {
+			dprintk(CVP_ERR, "Failed to enable cx_axi0_clk: %d\n", rc);
+			goto fail_enable_freerun;
+		}
 	}
 
 	if (device->res->core_noc_cx_pd_disable) {
@@ -924,8 +926,6 @@ static int __power_on_core_hawi(struct iris_hfi_device *device)
 
 	return 0;
 fail_enable_freerun:
-	msm_cvp_disable_unprepare_clk(device, "cx_axi0_clk");
-fail_enable_cx_axi0_clk:
 	msm_cvp_disable_unprepare_clk(device, "core_clk");
 fail_enable_core_clk:
 	msm_cvp_disable_unprepare_clk(device, "eva_cc_mvs0_clk_src");
@@ -1067,7 +1067,8 @@ advance:
 	__disable_gdsc(device, "core_pd");
 	msm_cvp_disable_unprepare_clk(device, "core_clk");
 
-	msm_cvp_disable_unprepare_clk(device, "cx_axi0_clk");
+	if (!device->res->core_noc_cx_pd_disable)
+		msm_cvp_disable_unprepare_clk(device, "cx_axi0_clk");
 
 	__power_off_core_noc_hawi(device);
 
