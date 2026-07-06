@@ -153,7 +153,7 @@ static void __enter_cpu_noc_lpi(struct iris_hfi_device *device,
 	while (count < max_count) {
 		lpi_status =
 		    __read_register(device, CVP_WRAPPER_CPU_NOC_LPI_STATUS);
-		if (((lpi_status & BIT(1)) || (lpi_status & BIT(2))) &&
+		if (((lpi_status & BIT(1))) &&
 			(!(lpi_status & BIT(0)))) {
 			__write_register(device,
 					 CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x0);
@@ -162,6 +162,9 @@ static void __enter_cpu_noc_lpi(struct iris_hfi_device *device,
 					 CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x1);
 			usleep_range(1000, 1200);
 			count++;
+		} else if (((lpi_status & BIT(2))) &&
+			(!(lpi_status & BIT(0)))) {
+			usleep_range(1000, 1200);
 		} else {
 			break;
 		}
@@ -362,6 +365,75 @@ static int __exit_cpu_low_power_mode(struct iris_hfi_device *device)
 	return rc;
 }
 
+static int __check_core_noc_status(struct iris_hfi_device *device)
+{
+	u32 val = 0, count = 0, max_count = 100;
+	u32 lpi_status;
+	int rc = 0;
+
+	/* HPG Section 6.19.1 */
+	while (count < max_count) {
+
+		__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x1);
+		usleep_range(50, 100);
+		lpi_status = __read_register(device, CVP_WRAPPER_CVP_NOC_LPI_STATUS);
+
+		if ((lpi_status & 0x1) && !(lpi_status >> 1 & 0x1))
+			break;
+		if ((lpi_status >> 1) & 0x1) {
+			val = __read_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL);
+			val = val & (~0x01);
+			__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, val);
+
+			usleep_range(5, 10);
+
+		}
+
+		count++;
+	}
+
+	if (count == max_count) {
+		dprintk(CVP_ERR, "%s, CVP_NOC_MM Noc: lpi_status %x (count %d)\n",
+			__func__, lpi_status, count);
+		rc = -EINVAL;
+	}
+
+	count = 0;
+
+	/* HPG Section 6.19.2 */
+	/* CLeaning the CX/MM QRequest set by MM/FW if already */
+	if (!device->res->core_noc_cx_pd_disable) {
+
+		while (count < max_count) {
+			/* Clear MM NOC Error Logger*/
+
+			__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x1);
+			usleep_range(50, 100);
+			lpi_status = __read_register(device,
+				CVP_WRAPPER_CVP_NOC_CX_LPI_STATUS);
+			if ((lpi_status & 0x1) && !(lpi_status >> 1 & 0x1))
+				break;
+			if ((lpi_status >> 1) & 0x1) {
+				val = __read_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL);
+				val = val & (~0x01);
+				__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, val);
+
+				usleep_range(5, 10);
+			}
+
+			count++;
+		}
+	}
+
+	if (count == max_count) {
+		dprintk(CVP_ERR, "%s, CVP_NOC_CX Noc: lpi_status %x (count %d)\n",
+		__func__, lpi_status, count);
+		rc = -EINVAL;
+	}
+
+	return rc;
+}
+
 static int __exit_cvp_noc_low_power_mode(struct iris_hfi_device *device)
 {
 	u32 val = 0, count = 0, max_count = 10;
@@ -528,7 +600,7 @@ static void __enter_video_ctl_noc_lpi(struct iris_hfi_device *device,
 		/* Reading the LPI status */
 		lpi_status = __read_register(
 		    device, CVP_AON_WRAPPER_CVP_VIDEO_CTL_NOC_LPI_STATUS);
-		if (((lpi_status & BIT(1)) || (lpi_status & BIT(2))) &&
+		if (((lpi_status & BIT(1))) &&
 			(!(lpi_status & BIT(0)))) {
 			__write_register(
 			    device,
@@ -539,6 +611,9 @@ static void __enter_video_ctl_noc_lpi(struct iris_hfi_device *device,
 			    CVP_AON_WRAPPER_CVP_VIDEO_CTL_NOC_LPI_CONTROL, 0x1);
 			usleep_range(1000, 1200);
 			count++;
+		} else if (((lpi_status & BIT(2))) &&
+			(!(lpi_status & BIT(0)))) {
+			usleep_range(1000, 1200);
 		} else {
 			break;
 		}
@@ -830,6 +905,12 @@ static int __power_on_core_hawi(struct iris_hfi_device *device)
 		goto fail_enable_core_clk;
 	}
 
+	rc = msm_cvp_prepare_enable_clk(device, "cx_axi0_clk");
+	if (rc) {
+		dprintk(CVP_ERR, "Failed to enable cx_axi0_clk: %d\n", rc);
+		goto fail_enable_cx_axi0_clk;
+	}
+
 	if (device->res->core_noc_cx_pd_disable) {
 		rc = msm_cvp_prepare_enable_clk(device, "core_freerun_clk");
 		if (rc) {
@@ -843,6 +924,8 @@ static int __power_on_core_hawi(struct iris_hfi_device *device)
 
 	return 0;
 fail_enable_freerun:
+	msm_cvp_disable_unprepare_clk(device, "cx_axi0_clk");
+fail_enable_cx_axi0_clk:
 	msm_cvp_disable_unprepare_clk(device, "core_clk");
 fail_enable_core_clk:
 	msm_cvp_disable_unprepare_clk(device, "eva_cc_mvs0_clk_src");
@@ -984,6 +1067,8 @@ advance:
 	__disable_gdsc(device, "core_pd");
 	msm_cvp_disable_unprepare_clk(device, "core_clk");
 
+	msm_cvp_disable_unprepare_clk(device, "cx_axi0_clk");
+
 	__power_off_core_noc_hawi(device);
 
 	return 0;
@@ -1101,6 +1186,28 @@ static int __power_off_controller_hawi(struct iris_hfi_device *device)
 	return 0;
 }
 
+static void __print_reg_details_errlog0_low_hawi(u32 val)
+{
+	u32 opc;
+
+	opc = (val >> 4) & 0x7;
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_LOW:     %#x\n", val);
+	dprintk(CVP_ERR, "Opc bits[6:4]: %d - %s\n", opc, opc_names_hawi[opc]);
+}
+
+static void __print_reg_details_errlog1_high_hawi(u32 val)
+{
+	u32 wPId;
+
+	wPId = (val >> 8) & 0x1F;
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_HIGH:    %#x\n", val);
+	if (wPId < ARRAY_SIZE(initid_map_hawi))
+		dprintk(CVP_ERR, "wPId/INITID bits[12:8]: %d - Core: %s, NOC Port: %s\n",
+			wPId, initid_map_hawi[wPId].core, initid_map_hawi[wPId].noc_port);
+	else
+		dprintk(CVP_ERR, "wPId/INITID bits[12:8]: %d - Unknown\n", wPId);
+}
+
 static void __print_sidebandmanager_regs_hawi(struct iris_hfi_device *device)
 {
 	u32 val;
@@ -1108,6 +1215,7 @@ static void __print_sidebandmanager_regs_hawi(struct iris_hfi_device *device)
 	/* Deassert NOC LPI Control before NOC and SBM reg space access */
 	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x0);
 	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x0);
+	__write_register(device, CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x0);
 
 	/* EVA CC Clocks */
 	val = __read_register(device, CVP_CC_MVS0_GDSCR);
@@ -1146,6 +1254,59 @@ static void __print_sidebandmanager_regs_hawi(struct iris_hfi_device *device)
 	val = __read_register(device, CVP_CC_CX_AXI0_CBCR);
 	dprintk(CVP_ERR, "%s, CVP_CC_CX_AXI0_CBCR: 0x%x", __func__, val);
 
+	dprintk(CVP_ERR, "Dumping CPU NoC registers\n");
+	val = __read_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_MAINCTL_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRVLD_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRVLD_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_SBM_SENSELN0_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_SBM_SENSELN0_LOW: 0x%x", val);
+
+	dprintk(CVP_ERR, "Dumping Core NoC registers\n");
+	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC__CORE_ERL_MAIN_SWID_LOW: 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_SWID_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_MAINCTL_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_MAINCTL_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRVLD_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRVLD_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRCLR_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_LOW 0x%x", val);
+	__print_reg_details_errlog0_low_hawi(val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_HIGH 0x%x", val);
+	__print_reg_details_errlog1_high_hawi(val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_LOW_OFFS);
+	dprintk(CVP_ERR, "CCVP_NOC_CORE_ERL_MAIN_ERRLOG3_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG3_HIGH 0x%x", val);
 	val = __read_register(device, CVP_NOC_A_NIU_DECCTL_LOW);
 	dprintk(CVP_ERR, "CVP_NOC_A_NIU_DECCTL_LOW: 0x%x", val);
 	val = __read_register(device, CVP_NOC_A_NIU_ENCCTL_LOW);
@@ -1178,56 +1339,6 @@ static void __print_sidebandmanager_regs_hawi(struct iris_hfi_device *device)
 	    __read_register(device, CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN2_LOW);
 	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN2_LOW: 0x%x",
 		val);
-
-	dprintk(CVP_ERR, "Dumping CPU NoC registers\n");
-	val = __read_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_MAINCTL_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRVLD_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRVLD_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_HIGH_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_HIGH_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_HIGH_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_HIGH_OFFS: 0x%x", val);
-
-	dprintk(CVP_ERR, "Dumping Core NoC registers\n");
-	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC__CORE_ERL_MAIN_SWID_LOW: 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_SWID_HIGH 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_MAINCTL_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_MAINCTL_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRVLD_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRVLD_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRCLR_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_HIGH 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_HIGH 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_HIGH 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_LOW_OFFS);
-	dprintk(CVP_ERR, "CCVP_NOC_CORE_ERL_MAIN_ERRLOG3_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG3_HIGH 0x%x", val);
 
 	/* Assert NOC LPI Control before NOC and SBM reg space access */
 	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x1);
@@ -1262,7 +1373,7 @@ static int __set_registers_hawi(struct iris_hfi_device *device)
 	struct msm_cvp_core *core;
 	struct msm_cvp_platform_data *pdata;
 	struct reg_set *reg_set;
-	int i;
+	int i, val;
 	u32 arcg = 1;
 
 	if (!device->res) {
@@ -1288,12 +1399,24 @@ static int __set_registers_hawi(struct iris_hfi_device *device)
 		msm_cvp_bug_on(core->resources.fatal_ssr, false);
 	}
 
+	if (__check_core_noc_status(device)) {
+		dprintk(CVP_ERR,
+			"Core NOC is not in a good state\n");
+		msm_cvp_bug_on(core->resources.fatal_ssr, false);
+	}
+
 	if (__exit_cvp_noc_low_power_mode(device))	{
 		dprintk(CVP_ERR,
 			"Failed to receive QAccept\n");
 		msm_cvp_bug_on(core->resources.fatal_ssr, false);
 	}
 
+	val = __read_register(device, CVP_VIDEO_B_NOC_A_QOSGEN_MAINCTL_LOW);
+	__write_register(device, CVP_VIDEO_B_NOC_A_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
+	val = __read_register(device, CVP_VIDEO_B_NOC_B_QOSGEN_MAINCTL_LOW);
+	__write_register(device, CVP_VIDEO_B_NOC_B_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
+	val = __read_register(device, CVP_VIDEO_B_NOC_C_QOSGEN_MAINCTL_LOW);
+	__write_register(device, CVP_VIDEO_B_NOC_C_QOSGEN_MAINCTL_LOW, val & ~BIT(2));
 
 	if (arcg) {
 		__write_register(device, CVP_NOC_RCGCONTROLLER_HYSTERESIS_LOW, 0xff);
@@ -1363,18 +1486,6 @@ static int __set_registers_hawi(struct iris_hfi_device *device)
 			 0x1);
 
 	return 0;
-}
-
-static void __print_reg_details_errlog3_low_hawi(u32 val)
-{
-	u32 mid, sid;
-
-	mid = (val >> 7) & 0x1F;
-
-	sid = (val >> 2) & 0x7;
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG3_LOW:     %#x\n", val);
-	dprintk(CVP_ERR, "Sub-client:%s, SID: %d\n", mid_names_hawi[mid],
-		sid);
 }
 
 static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
@@ -1490,6 +1601,7 @@ static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 
 	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x0);
 	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x0);
+	__write_register(device, CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x0);
 
 	__deassert_xtensa(device);
 	dprintk(CVP_ERR, "%s, Tensilica deasserted", __func__);
@@ -1497,6 +1609,58 @@ static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 	eva_top_partial_reset_sequence(device);
 	dprintk(CVP_ERR, "%s, EVA Top partial sequence done", __func__);
 
+	dprintk(CVP_ERR, "Dumping CPU NoC registers\n");
+	val = __read_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_MAINCTL_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRVLD_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRVLD_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_LOW_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_HIGH_OFFS: 0x%x", val);
+	val = __read_register(device, CVP_NOC_SBM_SENSELN0_LOW);
+	dprintk(CVP_ERR, "CVP_NOC_SBM_SENSELN0_LOW: 0x%x", val);
+
+	dprintk(CVP_ERR, "Dumping Core NoC registers\n");
+	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC__CORE_ERL_MAIN_SWID_LOW: 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_SWID_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_MAINCTL_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_MAINCTL_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRVLD_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRVLD_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRCLR_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_LOW 0x%x", val);
+	__print_reg_details_errlog0_low_hawi(val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_HIGH_OFFS);
+	__print_reg_details_errlog1_high_hawi(val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_LOW_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_LOW 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_HIGH 0x%x", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_LOW_OFFS);
+	dprintk(CVP_ERR, "CORE ERRLOG3_LOW 0x%x, below details", val);
+	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_HIGH_OFFS);
+	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG3_HIGH 0x%x", val);
 	val = __read_register(device, CVP_NOC_A_NIU_DECCTL_LOW);
 	dprintk(CVP_ERR, "CVP_NOC_A_NIU_DECCTL_LOW: 0x%x", val);
 	val = __read_register(device, CVP_NOC_A_NIU_ENCCTL_LOW);
@@ -1529,57 +1693,6 @@ static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 	    __read_register(device, CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN2_LOW);
 	dprintk(CVP_ERR, "CVP_NOC_MAIN_SIDEBANDMANAGER_SENSELN2_LOW: 0x%x",
 		val);
-
-	dprintk(CVP_ERR, "Dumping CPU NoC registers\n");
-	val = __read_register(device, CVP_NOC_ERR_MAINCTL_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_MAINCTL_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRVLD_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRVLD_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG0_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG0_HIGH_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG1_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG1_HIGH_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG2_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG2_HIGH_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_LOW_OFFS: 0x%x", val);
-	val = __read_register(device, CVP_NOC_ERR_ERRLOG3_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_ERR_ERRLOG3_HIGH_OFFS: 0x%x", val);
-
-	dprintk(CVP_ERR, "Dumping Core NoC registers\n");
-	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC__CORE_ERL_MAIN_SWID_LOW: 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_SWID_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_SWID_HIGH 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_MAINCTL_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_MAINCTL_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRVLD_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRVLD_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRCLR_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRCLR_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_HIGH 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_HIGH_OFFS);
-	__print_reg_details_errlog1_high(val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_LOW_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_LOW 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_HIGH 0x%x", val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_LOW_OFFS);
-	dprintk(CVP_ERR, "CORE ERRLOG3_LOW 0x%x, below details", val);
-	__print_reg_details_errlog3_low_hawi(val);
-	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_HIGH_OFFS);
-	dprintk(CVP_ERR, "CVP_NOC_CORE_ERL_MAIN_ERRLOG3_HIGH 0x%x", val);
 
 	__clean_core_noc_transcations(device);
 
@@ -1682,6 +1795,7 @@ static void __noc_error_info_iris2_hawi(struct iris_hfi_device *device)
 	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_LOW_OFFS);
 	__err_log(log_required, &noc_log->err_core_errlog0_low,
 		  "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_LOW", val);
+	__print_reg_details_errlog0_low_hawi(val);
 	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG0_HIGH_OFFS);
 	__err_log(log_required, &noc_log->err_core_errlog0_high,
 		  "CVP_NOC_CORE_ERL_MAIN_ERRLOG0_HIGH", val);
@@ -1691,7 +1805,7 @@ static void __noc_error_info_iris2_hawi(struct iris_hfi_device *device)
 	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG1_HIGH_OFFS);
 	__err_log(log_required, &noc_log->err_core_errlog1_high,
 		  "CVP_NOC_CORE_ERL_MAIN_ERRLOG1_HIGH", val);
-	__print_reg_details_errlog1_high(val);
+	__print_reg_details_errlog1_high_hawi(val);
 	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG2_LOW_OFFS);
 	__err_log(log_required, &noc_log->err_core_errlog2_low,
 		  "CVP_NOC_CORE_ERL_MAIN_ERRLOG2_LOW", val);
@@ -1701,7 +1815,6 @@ static void __noc_error_info_iris2_hawi(struct iris_hfi_device *device)
 	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_LOW_OFFS);
 	__err_log(log_required, &noc_log->err_core_errlog3_low,
 		  "CORE ERRLOG3_LOW, below details", val);
-	__print_reg_details_errlog3_low_hawi(val);
 	val = __read_register(device, CVP_NOC_CORE_ERR_ERRLOG3_HIGH_OFFS);
 	__err_log(log_required, &noc_log->err_core_errlog3_high,
 		  "CVP_NOC_CORE_ERL_MAIN_ERRLOG3_HIGH", val);

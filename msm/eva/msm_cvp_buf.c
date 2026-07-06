@@ -1976,11 +1976,14 @@ static u32 msm_cvp_map_frame_buf(struct msm_cvp_inst *inst,
 	if (trigger_smmu_fault) {
 		frame_count++;
 		if (frame_count % 200 == 0) {
+			/*
 			iova -= 0x1000000;
 			if ((iova >= ipcc_reg_base_iova) &&
 				(iova <= ipcc_reg_base_iova + ipcc_reg_size))
 				iova += ipcc_reg_size * 2;
+			*/
 			frame_count = 0;
+			iova = 0xDEADBEAD;
 			trigger_smmu_fault = false;
 			dprintk(CVP_ERR, "generating fault address %#x", iova);
 		}
