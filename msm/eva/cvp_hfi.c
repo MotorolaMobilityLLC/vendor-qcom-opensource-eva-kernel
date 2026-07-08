@@ -5464,8 +5464,7 @@ void cvp_iris_hfi_delete_device(void *device)
 #else
 	presil42_cvp_iris_hfi_delete_device(dev);
 #endif
-	iounmap(dev->cvp_hal_data->register_base);
-	iounmap(dev->cvp_hal_data->gcc_reg_base);
+
 	kfree(dev->cvp_hal_data);
 	kfree(dev->response_pkt);
 	kfree(dev->raw_packet);
