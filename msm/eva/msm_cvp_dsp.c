@@ -536,24 +536,27 @@ exit:
 	return 0;
 }
 
-static bool dsp_session_exist(void)
+static int dsp_session_exist(void)
 {
 	struct msm_cvp_core *core;
 	struct msm_cvp_inst *inst = NULL;
 
 	core = cvp_driver->cvp_core;
-	if (core) {
-		mutex_lock(&core->lock);
-		list_for_each_entry(inst, &core->instances, list) {
-			if (inst->session_type == MSM_CVP_DSP) {
-				mutex_unlock(&core->lock);
-				return true;
-			}
-		}
-		mutex_unlock(&core->lock);
-	}
+	if (!core)
+		return 0;
 
-	return false;
+	if (!mutex_trylock(&core->lock))
+		return -EBUSY;
+
+	list_for_each_entry(inst, &core->instances, list) {
+		if (inst->session_type == MSM_CVP_DSP) {
+			mutex_unlock(&core->lock);
+			return 1;
+		}
+	}
+	mutex_unlock(&core->lock);
+
+	return 0;
 }
 
 int cvp_dsp_suspend(bool force)
@@ -566,10 +569,14 @@ int cvp_dsp_suspend(bool force)
 
 
 	/* If not forced to suspend, check if DSP requested PC earlier */
-	if (force == false)
-		if (dsp_session_exist())
-			if (me->state != DSP_SUSPEND)
-				return -EBUSY;
+	if (!force) {
+		int exist = dsp_session_exist();
+
+		if (exist == -EBUSY)
+			return -EBUSY;
+		if (exist && me->state != DSP_SUSPEND)
+			return -EBUSY;
+	}
 
 	cmd.type = CPU2DSP_SUSPEND;
 
