@@ -1382,8 +1382,8 @@ int msm_cvp_session_flush_stop(struct msm_cvp_inst *inst)
 	spin_lock(&sq->lock);
 
 	if (sq->state == QUEUE_STOP) {
-		dprintk(CVP_WARN, "Session %llx (%#x) already stopped\n",
-			inst, inst->sess_id);
+		dprintk(CVP_INFO, "%s: Session %llx (%#x) already stopped\n",
+			__func__, inst, inst->sess_id);
 		spin_unlock(&sq->lock);
 		rc = 0;
 		goto exit;
