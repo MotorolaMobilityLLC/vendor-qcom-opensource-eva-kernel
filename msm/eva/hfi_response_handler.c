@@ -107,9 +107,10 @@ static int hfi_process_session_error(u32 device_id,
 		break;
 	default:
 		dprintk(CVP_ERR,
-			"%s: session %x id %#x, data1 %#x, data2 %#x\n",
+			"%s: session %x event_id %#x err %#x(%s) data2 %#x\n",
 			__func__, pkt->session_id, pkt->event_id,
-			pkt->event_data1, pkt->event_data2);
+			pkt->event_data1, StringifyHfiError(pkt->event_data1),
+			pkt->event_data2);
 		info->response_type = HAL_SESSION_ERROR;
 		break;
 	}

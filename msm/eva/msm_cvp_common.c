@@ -301,6 +301,8 @@ static void dump_hfi_queue(struct iris_hfi_device *device)
 				read_ptr[0], read_ptr[1], read_ptr[2],
 				read_ptr[3], read_ptr[4], read_ptr[5],
 				read_ptr[6], read_ptr[7], read_ptr[8]);
+			dprintk(CVP_ERR, "%s\n", (i == CVP_IFACEQ_CMDQ_IDX)
+				? "pending on FW read" : "pending on SW read");
 		}
 
 	}
@@ -624,8 +626,9 @@ int wait_for_sess_signal_receipt(struct msm_cvp_inst *inst,
 			inst->core->resources.msm_cvp_hw_rsp_timeout));
 	if (!rc) {
 		dprintk(CVP_WARN,
-			"Session Ctrl: Wait interrupted or timed out: %d (%s) session_id = %#x\n",
-			SESSION_MSG_INDEX(cmd), StringifyHalCommand(cmd), inst->sess_id);
+			"Session Ctrl: Wait interrupted or timed out: %d (%s) session_id = %#x session_name=%s\n",
+			SESSION_MSG_INDEX(cmd), StringifyHalCommand(cmd), inst->sess_id,
+			inst->prop.session_name);
 		if (inst->state != MSM_CVP_CORE_INVALID) {
 			print_hfi_queue_info(ops_tbl);
 			__print_sfr_msg(hfi_device);
@@ -638,8 +641,9 @@ int wait_for_sess_signal_receipt(struct msm_cvp_inst *inst,
 			handle_session_timeout(inst, true);
 		else {
 			dprintk(CVP_WARN,
-				"%s: Session Ctrl: Pending control cmd response %d (%s) sess_id %08x\n",
-				__func__, cmd, StringifyHalCommand(cmd), inst->sess_id);
+				"%s: Session Ctrl: Pending control cmd response %d (%s) sess_id %08x session_name=%s\n",
+				__func__, cmd, StringifyHalCommand(cmd), inst->sess_id,
+				inst->prop.session_name);
 			handle_session_timeout(inst, false);
 		}
 		rc = -ETIMEDOUT;

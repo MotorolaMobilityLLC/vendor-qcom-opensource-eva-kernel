@@ -613,10 +613,14 @@ static int __write_queue(struct cvp_iface_q_info *qinfo, u8 *packet,
 			cmd_pkt->header.client_data.transaction_id,
 			cmd_pkt->header.client_data.kdata & (FENCE_BIT - 1),
 			write_idx, new_write_idx);
-	} else {
+	} else if (cmd_pkt->header.size >= sizeof(struct cvp_hfi_cmd_sys_session_end_packet)) {
 		sess_pkt = (struct cvp_hfi_cmd_sys_session_end_packet *)packet;
 		dprintk(CVP_CMD, "%s: pkt_type %08x sess_id %08x widx/nwidx %x/%x\n",
 			__func__, sess_pkt->packet_type, sess_pkt->session_id,
+			write_idx, new_write_idx);
+	} else {
+		dprintk(CVP_CMD, "%s: pkt_type %08x widx/nwidx %x/%x\n",
+			__func__, *(u32 *)(packet + sizeof(u32)),
 			write_idx, new_write_idx);
 	}
 
@@ -1556,7 +1560,8 @@ static int __iface_cmdq_write(struct iris_hfi_device *device, void *pkt)
 
 	}
 	cmd_hdr = (struct cvp_hfi_cmd_session_hdr *)pkt;
-	if ((msm_cvp_debug & CVP_PERF) == CVP_PERF) {
+	if ((msm_cvp_debug & CVP_PERF) == CVP_PERF &&
+			cmd_hdr->header.size >= sizeof(struct cvp_hfi_cmd_session_hdr)) {
 		u32 pkt_id = 0;
 		u64 aontimer = 0;
 		const char *command_name = "";
