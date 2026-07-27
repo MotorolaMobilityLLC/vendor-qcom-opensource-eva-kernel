@@ -331,6 +331,7 @@ struct msm_cvp_core {
 	 */
 	struct list_head daemon_error_queue;
 	spinlock_t daemon_error_queue_lock;
+	bool pm_resume;
 };
 
 struct msm_cvp_inst {
