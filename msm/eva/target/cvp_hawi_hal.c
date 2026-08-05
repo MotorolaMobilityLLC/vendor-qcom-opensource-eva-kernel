@@ -165,6 +165,7 @@ static void __enter_cpu_noc_lpi(struct iris_hfi_device *device,
 		} else if (((lpi_status & BIT(2))) &&
 			(!(lpi_status & BIT(0)))) {
 			usleep_range(10, 12);
+			count++;
 		} else {
 			break;
 		}
