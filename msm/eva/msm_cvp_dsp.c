@@ -1588,32 +1588,40 @@ exit:
 static void *get_inst_from_dsp(uint32_t session_cpu_high, uint32_t session_cpu_low)
 {
 	struct msm_cvp_core *core;
+	struct msm_cvp_inst *sess_inst;
 	void *inst;
 
 	if ((session_cpu_high == 0) && (sizeof(void *) == BITPTRSIZE32)) {
 		inst = (void *)((uintptr_t)session_cpu_low);
 	} else if ((session_cpu_high != 0) && (sizeof(void *) == BITPTRSIZE64)) {
 		inst = (void *)((uintptr_t)(((uint64_t)session_cpu_high) << 32
-						| session_cpu_low));
+							| session_cpu_low));
 	} else {
 		dprintk(CVP_ERR,
 			"%s Invalid _cpu_high = 0x%x _cpu_low = 0x%x\n",
 				__func__, session_cpu_high, session_cpu_low);
-		return NULL;
+		inst = NULL;
+		return inst;
 	}
 
 	core = cvp_driver->cvp_core;
-	if (!core)
+	if (core) {
+		mutex_lock(&core->lock);
+		list_for_each_entry(sess_inst, &core->instances, list) {
+			if (sess_inst->session_type == MSM_CVP_DSP) {
+				if (sess_inst == (struct msm_cvp_inst *)inst) {
+					mutex_unlock(&core->lock);
+					return inst;
+				}
+			}
+		}
+		mutex_unlock(&core->lock);
+		inst = NULL;
+	} else {
 		return NULL;
+	}
 
-	/*
-	 * cvp_get_inst_validate() validates that inst is still in the core's
-	 * instance list AND increments its reference count atomically under
-	 * the core lock. This prevents a use-after-free race where the instance
-	 * could be freed between the pointer lookup and its use by the caller.
-	 * Callers MUST call cvp_put_inst() when done to release the reference.
-	 */
-	return cvp_get_inst_validate(core, (struct msm_cvp_inst *)inst);
+	return inst;
 }
 
 static void print_power(const struct eva_power_req *pwr_req)
@@ -1872,7 +1880,6 @@ static void __dsp_cvp_sess_delete(struct cvp_dsp_cmd_msg *cmd)
 			"%s pid 0x%x not registered with fastrpc, but allow delete session\n",
 			__func__, dsp2cpu_cmd->pid);
 		cmd->ret = -1;
-		cvp_put_inst(inst);
 		goto dsp_fail_delete;
 	}
 
@@ -1906,12 +1913,6 @@ static void __dsp_cvp_sess_delete(struct cvp_dsp_cmd_msg *cmd)
 		cmd->ret = -1;
 	}
 	cvp_put_fastrpc_node(frpc_node);
-	/*
-	 * Release the reference taken by get_inst_from_dsp().
-	 * delete_dsp_session() -> msm_cvp_close() decrements the creation
-	 * refcount; this put releases our lookup reference.
-	 */
-	cvp_put_inst(inst);
 
 dsp_fail_delete:
 	return;
@@ -1965,9 +1966,6 @@ static void __dsp_cvp_set_session_configs(struct cvp_dsp_cmd_msg *cmd)
 	}
 
 dsp_fail_set_session_configs:
-	/* Release the reference taken by get_inst_from_dsp(). */
-	if (inst)
-		cvp_put_inst(inst);
 	return;
 }
 
@@ -2037,9 +2035,6 @@ static void __dsp_cvp_power_req(struct cvp_dsp_cmd_msg *cmd)
 
 	dprintk(CVP_DSP, "%s DSP2CPU_POWER_REQUEST Done\n", __func__);
 dsp_fail_power_req:
-	/* Release the reference taken by get_inst_from_dsp(). */
-	if (inst)
-		cvp_put_inst(inst);
 	return;
 }
 
@@ -2075,7 +2070,6 @@ static void __dsp_cvp_buf_register(struct cvp_dsp_cmd_msg *cmd)
 	if (!frpc_node) {
 		dprintk(CVP_WARN, "%s cannot get fastrpc node from pid %x\n",
 				__func__, dsp2cpu_cmd->pid);
-		cvp_put_inst(inst);
 		return;
 	}
 
@@ -2084,7 +2078,6 @@ static void __dsp_cvp_buf_register(struct cvp_dsp_cmd_msg *cmd)
 		dprintk(CVP_ERR, "%s kzalloc failure\n", __func__);
 		cmd->ret = -1;
 		cvp_put_fastrpc_node(frpc_node);
-		cvp_put_inst(inst);
 		return;
 	}
 
@@ -2119,8 +2112,6 @@ static void __dsp_cvp_buf_register(struct cvp_dsp_cmd_msg *cmd)
 dsp_fail_buf_reg:
 	cvp_put_fastrpc_node(frpc_node);
 	kfree(kmd);
-	/* Release the reference taken by get_inst_from_dsp(). */
-	cvp_put_inst(inst);
 }
 
 static void __dsp_cvp_buf_deregister(struct cvp_dsp_cmd_msg *cmd)
@@ -2155,7 +2146,6 @@ static void __dsp_cvp_buf_deregister(struct cvp_dsp_cmd_msg *cmd)
 	if (!frpc_node) {
 		dprintk(CVP_WARN, "%s cannot get fastrpc node from pid %x\n",
 				__func__, dsp2cpu_cmd->pid);
-		cvp_put_inst(inst);
 		return;
 	}
 
@@ -2164,7 +2154,6 @@ static void __dsp_cvp_buf_deregister(struct cvp_dsp_cmd_msg *cmd)
 		dprintk(CVP_ERR, "%s kzalloc failure\n", __func__);
 		cmd->ret = -1;
 		cvp_put_fastrpc_node(frpc_node);
-		cvp_put_inst(inst);
 		return;
 	}
 
@@ -2193,8 +2182,6 @@ static void __dsp_cvp_buf_deregister(struct cvp_dsp_cmd_msg *cmd)
 fail_dsp_buf_dereg:
 	cvp_put_fastrpc_node(frpc_node);
 	kfree(kmd);
-	/* Release the reference taken by get_inst_from_dsp(). */
-	cvp_put_inst(inst);
 }
 
 static void __dsp_cvp_mem_alloc(struct cvp_dsp_cmd_msg *cmd)
@@ -2393,12 +2380,6 @@ static void __dsp_cvp_sess_start(struct cvp_dsp_cmd_msg *cmd)
 	if (!inst || !is_cvp_inst_valid(inst)) {
 		dprintk(CVP_ERR, "%s incorrect session ID %llx\n", __func__, inst);
 		cmd->ret = -1;
-		/*
-		 * inst may be non-NULL if get_inst_from_dsp() succeeded but
-		 * is_cvp_inst_valid() failed; release the reference in that case.
-		 */
-		if (inst)
-			cvp_put_inst(inst);
 		return;
 	}
 
@@ -2407,7 +2388,6 @@ static void __dsp_cvp_sess_start(struct cvp_dsp_cmd_msg *cmd)
 	if (sq->state == QUEUE_START) {
 		spin_unlock(&sq->lock);
 		dprintk(CVP_WARN, "DSP double started session %llx\n", inst);
-		cvp_put_inst(inst);
 		return;
 	}
 	spin_unlock(&sq->lock);
@@ -2416,12 +2396,9 @@ static void __dsp_cvp_sess_start(struct cvp_dsp_cmd_msg *cmd)
 	if (rc) {
 		dprintk(CVP_ERR, "%s Failed to start session %llx\n", __func__, inst);
 		cmd->ret = -1;
-		cvp_put_inst(inst);
 		return;
 	}
 	dprintk(CVP_DSP, "%s session started\n", __func__);
-	/* Release the reference taken by get_inst_from_dsp(). */
-	cvp_put_inst(inst);
 }
 
 static void __dsp_cvp_sess_stop(struct cvp_dsp_cmd_msg *cmd)
@@ -2448,8 +2425,6 @@ static void __dsp_cvp_sess_stop(struct cvp_dsp_cmd_msg *cmd)
 	if (!inst || !is_cvp_inst_valid(inst)) {
 		dprintk(CVP_ERR, "%s incorrect session ID %llx\n", __func__, inst);
 		cmd->ret = -1;
-		if (inst)
-			cvp_put_inst(inst);
 		return;
 	}
 
@@ -2458,7 +2433,6 @@ static void __dsp_cvp_sess_stop(struct cvp_dsp_cmd_msg *cmd)
 	if (sq->state == QUEUE_STOP) {
 		spin_unlock(&sq->lock);
 		dprintk(CVP_WARN, "DSP double stopped session %llx\n", inst);
-		cvp_put_inst(inst);
 		return;
 	}
 	spin_unlock(&sq->lock);
@@ -2467,12 +2441,9 @@ static void __dsp_cvp_sess_stop(struct cvp_dsp_cmd_msg *cmd)
 	if (rc) {
 		dprintk(CVP_ERR, "%s Failed to stop session\n", __func__);
 		cmd->ret = -1;
-		cvp_put_inst(inst);
 		return;
 	}
 	dprintk(CVP_DSP, "%s session stoppd\n", __func__);
-	/* Release the reference taken by get_inst_from_dsp(). */
-	cvp_put_inst(inst);
 }
 
 static void __dsp_cvp_set_session_name(struct cvp_dsp_cmd_msg *cmd)
@@ -2498,14 +2469,11 @@ static void __dsp_cvp_set_session_name(struct cvp_dsp_cmd_msg *cmd)
 	if (!inst || !is_cvp_inst_valid(inst)) {
 		dprintk(CVP_ERR, "%s incorrect session ID %llx\n", __func__, inst);
 		cmd->ret = -1;
-		if (inst)
-			cvp_put_inst(inst);
 		return;
 	}
 	session_prop = &inst->prop;
 	memcpy(session_prop->session_name, dsp2cpu_cmd->session_name, SESSION_NAME_MAX_LEN);
-	/* Release the reference taken by get_inst_from_dsp(). */
-	cvp_put_inst(inst);
+
 }
 
 static void __dsp_cvp_pd_init(struct cvp_dsp_cmd_msg *cmd)
