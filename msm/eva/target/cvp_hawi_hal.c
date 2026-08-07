@@ -211,9 +211,21 @@ static int gdsc_ctrl_bit_set_check(struct iris_hfi_device *device, bool check_re
 	u32 reg_gdsc;
 	char *power_status;
 	u32 power_mask;
+	struct power_domain_info *pd_info;
 
 	power_status = dest ? "power on" : "power off";
 	power_mask = dest ? 0x1 : 0x0;
+
+	iris_hfi_for_each_pwr_domain(device, pd_info) {
+		if (strcmp(pd_info->name, gdsc_name))
+			continue;
+		if (!pd_info->has_hw_power_collapse) {
+			check_reg_status = false;
+			dprintk(CVP_PWR, "%s: For %s, set check reg status to %d as HW PC is %d",
+				__func__, pd_info->name, check_reg_status,
+				pd_info->has_hw_power_collapse);
+		}
+	}
 
 	rc = switch_core_gdsc_mode(device, dest, gdsc_name);
 	if (rc) {
