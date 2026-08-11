@@ -1293,18 +1293,28 @@ int msm_cvp_session_start(struct msm_cvp_inst *inst,
 		return -EINVAL;
 	}
 
+	mutex_lock(&inst->lock);
+	if (inst->pd_exit) {
+		mutex_unlock(&inst->lock);
+		dprintk(CVP_ERR, "%s: inst %pK is exiting (PD kill), skip session start\n",
+			__func__, inst);
+		return -ECONNRESET;
+	}
+
 	sq = &inst->session_queue;
 	spin_lock(&sq->lock);
 	if (sq->msg_count) {
 		dprintk(CVP_ERR, "session start failed queue not empty%d\n",
 			sq->msg_count);
 		spin_unlock(&sq->lock);
+		mutex_unlock(&inst->lock);
 		rc = -EINVAL;
 		goto exit;
 	}
 	old_state = sq->state;
 	sq->state = QUEUE_START;
 	spin_unlock(&sq->lock);
+	mutex_unlock(&inst->lock);
 
 	ops_tbl = inst->core->dev_ops;
 	device = (struct iris_hfi_device *)ops_tbl->hfi_device_data;
