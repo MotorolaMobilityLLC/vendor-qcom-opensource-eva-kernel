@@ -170,7 +170,7 @@ static int cvp_wait_process_message(struct msm_cvp_inst *inst,
 			inst->sess_id, sq, &sq->wq);
 		if (inst && inst->core && inst->core->dev_ops &&
 				inst->state != MSM_CVP_CORE_INVALID)
-			print_hfi_queue_info(inst->core->dev_ops);
+			print_hfi_queue_info(inst->core->dev_ops, false);
 		rc = -ETIMEDOUT;
 		handle_session_timeout(inst, true);
 		goto exit;
