@@ -73,6 +73,7 @@ static void __check_tensilica_in_reset_hawi(struct iris_hfi_device *device)
 {
 	u32 xtss_reset_ro = 1;
 
+	xtss_reset_ro = __read_register(device, CVP_WRAPPER_XTSS_SW_RESET_RO);
 	dprintk(CVP_WARN, "tensilica xtss_reset_ro %#x\n", xtss_reset_ro);
 }
 
