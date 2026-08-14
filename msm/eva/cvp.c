@@ -383,22 +383,12 @@ static int msm_probe_cvp_device(struct platform_device *pdev)
 		goto error_cdev_add;
 	}
 
-	rc = sysfs_create_group(&core->dev->kobj, &msm_cvp_core_attr_group);
-	if (rc) {
-		dprintk(CVP_ERR,
-				"Failed to create attributes\n");
-		goto err_cores_exceeded;
-	}
-
 	/* VM manager shall be started before HFI init */
 	vm_manager.vm_ops->vm_start(core);
 
 	core->dev_ops = cvp_hfi_initialize(core->hfi_type,
 				&core->resources, &cvp_handle_cmd_response);
 	if (IS_ERR_OR_NULL(core->dev_ops)) {
-		mutex_lock(&cvp_driver->lock);
-		mutex_unlock(&cvp_driver->lock);
-
 		rc = PTR_ERR(core->dev_ops) ?: -EBADHANDLE;
 		if (rc != -EPROBE_DEFER)
 			dprintk(CVP_ERR, "Failed to create HFI device\n");
@@ -464,10 +454,21 @@ static int msm_probe_cvp_device(struct platform_device *pdev)
 	} else {
 		dprintk(CVP_ERR, "Invalid hal_version %d\n", core->platform_data->hal_version);
 		rc = -EINVAL;
+		goto err_invalid_hal;
+	}
+
+	rc = sysfs_create_group(&core->dev->kobj, &msm_cvp_core_attr_group);
+	if (rc) {
+		dprintk(CVP_ERR, "Failed to create attributes, rc = %d\n", rc);
+		goto err_sysfs_fail;
 	}
 
 	return rc;
 
+err_sysfs_fail:
+err_invalid_hal:
+	if (core->resources.dsp_enabled)
+		cvp_dsp_device_exit();
 err_fail_sub_device_probe:
 	vfree(core->kmd_trace.kmd_debug_log.log);
 	core->kmd_trace.kmd_debug_log.log = NULL;
@@ -475,7 +476,6 @@ fail_dbglog_alloc:
 	cvp_hfi_deinitialize(core->hfi_type, core->dev_ops);
 	debugfs_remove_recursive(cvp_driver->debugfs_root);
 err_hfi_initialize:
-err_cores_exceeded:
 	cdev_del(&core->cdev);
 error_cdev_add:
 	device_destroy(core->class, core->dev_num);
@@ -484,7 +484,6 @@ err_device_create:
 err_class_create:
 	unregister_chrdev_region(core->dev_num, 1);
 err_alloc_chrdev:
-	sysfs_remove_group(&pdev->dev.kobj, &msm_cvp_core_attr_group);
 err_core_init:
 	dev_set_drvdata(&pdev->dev, NULL);
 	kfree(core);
