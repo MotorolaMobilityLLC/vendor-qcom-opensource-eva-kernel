@@ -1414,9 +1414,18 @@ int msm_cvp_session_flush_stop(struct msm_cvp_inst *inst)
 	}
 
 	/* Send SESSION_STOP command */
+	mutex_lock(&inst->lock);
+	if (!inst->session) {
+		mutex_unlock(&inst->lock);
+		dprintk(CVP_WARN, "%s: session already cleaned, session_id = %#x\n",
+				__func__, inst->sess_id);
+		rc = -EINVAL;
+		goto stop_thread;
+	}
 	ktid = atomic64_inc_return(&inst->core->kernel_trans_id);
 	ktid &= (FENCE_BIT - 1);
 	rc = call_hfi_op(ops_tbl, session_stop, (void *)inst->session, ktid);
+	mutex_unlock(&inst->lock);
 	if (rc) {
 		dprintk(CVP_WARN, "%s: session stop failed rc %d\n",
 				__func__, rc);
