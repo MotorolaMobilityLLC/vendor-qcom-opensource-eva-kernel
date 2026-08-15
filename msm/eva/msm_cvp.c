@@ -2623,6 +2623,14 @@ int msm_cvp_session_deinit(struct msm_cvp_inst *inst)
 	if (!session || session != inst->session)
 		return rc;
 
+	if (inst->state < MSM_CVP_OPEN_DONE) {
+		dprintk(CVP_ERR, "Instance is not in valid state to call close_done %d\n",
+				inst->state);
+		rc = msm_cvp_session_deinit_buffers(inst);
+		if (!rc)
+			rc = -EINVAL;
+		return rc;
+	}
 	rc = msm_cvp_comm_try_state(inst, MSM_CVP_CLOSE_DONE);
 	if (rc)
 		dprintk(CVP_ERR, "%s: close failed\n", __func__);
