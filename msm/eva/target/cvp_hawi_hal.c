@@ -1399,6 +1399,9 @@ static int __set_registers_hawi(struct iris_hfi_device *device)
 		return -EINVAL;
 	}
 
+	if (device->res->core_noc_cx_pd_disable)
+		arcg = 0;
+
 	core = cvp_driver->cvp_core;
 	pdata = core->platform_data;
 
