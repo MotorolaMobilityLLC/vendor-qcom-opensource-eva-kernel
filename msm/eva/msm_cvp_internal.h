@@ -382,6 +382,7 @@ struct msm_cvp_inst {
 	u32 pm_qos_latency;
 	atomic_t va_inst_watermark;
 	bool is_daemon;
+	bool pd_exit;
 };
 
 struct daemon_error_entry {

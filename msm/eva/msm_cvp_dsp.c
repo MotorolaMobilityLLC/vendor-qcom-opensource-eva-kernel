@@ -1379,6 +1379,16 @@ static void eva_fastrpc_driver_unregister(uint32_t handle, bool force_exit)
 			inst = list_entry(s, struct msm_cvp_inst,
 					dsp_list);
 			if (inst) {
+				/*
+				 * Mark PD exit under inst->lock, the same lock
+				 * msm_cvp_session_start() holds around its pd_exit
+				 * check + sq->state transition, so the two can't
+				 * interleave: either start sees pd_exit first and
+				 * bails, or this set happens first and start bails.
+				 */
+				mutex_lock(&inst->lock);
+				inst->pd_exit = true;
+				mutex_unlock(&inst->lock);
 				list_del(&inst->dsp_list);
 				frpc_node->session_cnt--;
 				mutex_unlock(&frpc_node->dsp_sessions.lock);
