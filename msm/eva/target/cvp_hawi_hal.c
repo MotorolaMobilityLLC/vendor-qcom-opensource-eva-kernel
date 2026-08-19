@@ -160,11 +160,12 @@ static void __enter_cpu_noc_lpi(struct iris_hfi_device *device,
 			usleep_range(10, 20);
 			__write_register(device,
 					 CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x1);
-			usleep_range(1000, 1200);
+			usleep_range(10, 12);
 			count++;
 		} else if (((lpi_status & BIT(2))) &&
 			(!(lpi_status & BIT(0)))) {
-			usleep_range(1000, 1200);
+			usleep_range(10, 12);
+			count++;
 		} else {
 			break;
 		}
@@ -621,11 +622,11 @@ static void __enter_video_ctl_noc_lpi(struct iris_hfi_device *device,
 			__write_register(
 			    device,
 			    CVP_AON_WRAPPER_CVP_VIDEO_CTL_NOC_LPI_CONTROL, 0x1);
-			usleep_range(1000, 1200);
+			usleep_range(10, 12);
 			count++;
 		} else if (((lpi_status & BIT(2))) &&
 			(!(lpi_status & BIT(0)))) {
-			usleep_range(1000, 1200);
+			usleep_range(10, 12);
 		} else {
 			break;
 		}
