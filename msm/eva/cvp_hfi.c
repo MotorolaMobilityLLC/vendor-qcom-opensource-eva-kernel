@@ -1363,13 +1363,13 @@ static int iris_hfi_suspend(void *dev)
 	return rc;
 }
 
-static void cvp_dump_csr(struct iris_hfi_device *dev)
+static void cvp_dump_csr(struct iris_hfi_device *dev, bool dump_noc)
 {
 	u32 reg;
 
 	if (!dev)
 		return;
-	if (!dev->power_enabled || dev->reg_dumped)
+	if (!dev->power_enabled)
 		return;
 
 	reg = __read_register(dev, CVP_WRAPPER_CPU_STATUS);
@@ -1395,11 +1395,14 @@ static void cvp_dump_csr(struct iris_hfi_device *dev)
 	reg = __read_register(dev, CVP_WRAPPER_CORE_CLOCK_CONFIG);
 	dprintk(CVP_ERR, "CVP_WRAPPER_CORE_CLOCK_CONFIG: %x\n", reg);
 
+	if (!dump_noc || dev->reg_dumped)
+		return;
+
 	call_iris_op(dev, dump_noc_regs, dev);
 	dev->reg_dumped = true;
 }
 
-static int iris_hfi_flush_debug_queue(void *dev)
+static int iris_hfi_flush_debug_queue(void *dev, bool dump_noc)
 {
 	int rc = 0;
 	struct iris_hfi_device *device = (struct iris_hfi_device *) dev;
@@ -1416,7 +1419,7 @@ static int iris_hfi_flush_debug_queue(void *dev)
 		rc = -EINVAL;
 		goto exit;
 	}
-	cvp_dump_csr(device);
+	cvp_dump_csr(device, dump_noc);
 	__flush_debug_queue(device, NULL);
 exit:
 	mutex_unlock(&device->lock);

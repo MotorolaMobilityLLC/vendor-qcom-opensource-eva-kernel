@@ -282,7 +282,7 @@ struct cvp_hfi_ops {
 	int (*get_core_capabilities)(void *dev);
 	int (*suspend)(void *dev);
 	int (*resume)(void *dev);
-	int (*flush_debug_queue)(void *dev);
+	int (*flush_debug_queue)(void *dev, bool dump_noc);
 	int (*noc_error_info)(void *dev);
 	int (*validate_session)(void *sess, const char *func);
 	int (*debug_hook)(void *device);
@@ -331,5 +331,5 @@ extern struct msm_cvp_hfi_defs *cvp_hfi_msg_defs;
 extern struct msm_cvp_hfi_defs cvp_hfi_msg_defs_v1[MAX_PKT_IDX];
 extern struct msm_cvp_hfi_defs cvp_hfi_defs_v2[MAX_PKT_IDX];
 extern struct msm_cvp_hfi_defs cvp_hfi_msg_defs_v2[MAX_PKT_IDX];
-void print_hfi_queue_info(struct cvp_hfi_ops *hdev);
+void print_hfi_queue_info(struct cvp_hfi_ops *hdev, bool dump_noc);
 #endif /*__CVP_HFI_API_H__ */
