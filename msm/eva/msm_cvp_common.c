@@ -899,19 +899,40 @@ void handle_session_timeout(struct msm_cvp_inst *inst, bool stop_required)
 		return;
 	}
 
-	dprintk(CVP_ERR, "%s: Session timeout occurred for inst %pK sess %x\n",
-			__func__, inst, inst->sess_id);
-
 	sq = &inst->session_queue;
 	spin_lock(&sq->lock);
 	s_state = (0xF0000000 & inst->session_error_code) >> 28;
 	s_ecode = (0x0FFF0000 & inst->session_error_code) >> 16;
-	spin_unlock(&sq->lock);
 	if (s_state == SESSION_ERROR && s_ecode == EVA_SYS_ERROR) {
+		spin_unlock(&sq->lock);
 		dprintk(CVP_ERR, "%s: Invalid session, error code %d\n", __func__, s_ecode);
 		cvp_put_inst(inst);
 		return;
 	}
+	if (s_state == SESSION_ERROR && s_ecode == EVA_SESSION_TIMEOUT) {
+		/*
+		 * Another thread (e.g. a concurrent fence thread) already
+		 * claimed and is handling this session's timeout. Avoid
+		 * duplicate debug dumps / recovery for the same event.
+		 */
+		spin_unlock(&sq->lock);
+		dprintk(CVP_WARN, "%s: timeout already being handled for sess %x\n",
+				__func__, inst->sess_id);
+		cvp_put_inst(inst);
+		return;
+	}
+	s_state = SESSION_ERROR;
+	s_ecode = EVA_SESSION_TIMEOUT;
+	if ((atomic_read(&cvp_error_count)) < MAX_CVP_ERROR_COUNT)
+		atomic_inc(&cvp_error_count);
+	spin_unlock(&sq->lock);
+
+	inst->session_error_code = (s_state << 28) | (s_ecode << 16) |
+				atomic_read(&cvp_error_count);
+
+	dprintk(CVP_ERR, "%s: Session timeout occurred for inst %pK sess %x\n",
+			__func__, inst, inst->sess_id);
+
 	curr_time = ktime_get();
 
 	hfi_device = ops_tbl->hfi_device_data;
@@ -942,16 +963,6 @@ void handle_session_timeout(struct msm_cvp_inst *inst, bool stop_required)
 		return;
 	}
 
-	spin_lock(&sq->lock);
-	s_state = SESSION_ERROR;
-	s_ecode = EVA_SESSION_TIMEOUT;
-	if ((atomic_read(&cvp_error_count)) < MAX_CVP_ERROR_COUNT)
-		atomic_inc(&cvp_error_count);
-
-	spin_unlock(&sq->lock);
-
-	inst->session_error_code = (s_state << 28) | (s_ecode << 16) |
-				atomic_read(&cvp_error_count);
 	cvp_print_inst(CVP_WARN, inst);
 #ifdef CVP_SW_DBG_BUF_ENABLED
 	if (msm_cvp_sw_dbg_buf_dump & BIT(0)) {
