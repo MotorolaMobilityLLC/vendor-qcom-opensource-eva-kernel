@@ -309,10 +309,10 @@ static void dump_hfi_queue(struct iris_hfi_device *device)
 	mutex_unlock(&device->lock);
 }
 
-void print_hfi_queue_info(struct cvp_hfi_ops *ops_tbl)
+void print_hfi_queue_info(struct cvp_hfi_ops *ops_tbl, bool dump_noc)
 {
 	if (ops_tbl && ops_tbl->hfi_device_data) {
-		call_hfi_op(ops_tbl, flush_debug_queue, ops_tbl->hfi_device_data);
+		call_hfi_op(ops_tbl, flush_debug_queue, ops_tbl->hfi_device_data, dump_noc);
 		dump_hfi_queue(ops_tbl->hfi_device_data);
 	}
 }
@@ -630,7 +630,7 @@ int wait_for_sess_signal_receipt(struct msm_cvp_inst *inst,
 			SESSION_MSG_INDEX(cmd), StringifyHalCommand(cmd), inst->sess_id,
 			inst->prop.session_name);
 		if (inst->state != MSM_CVP_CORE_INVALID) {
-			print_hfi_queue_info(ops_tbl);
+			print_hfi_queue_info(ops_tbl, false);
 			__print_sfr_msg(hfi_device);
 		}
 		if (cmd != HAL_SESSION_STOP_DONE &&
@@ -899,19 +899,40 @@ void handle_session_timeout(struct msm_cvp_inst *inst, bool stop_required)
 		return;
 	}
 
-	dprintk(CVP_ERR, "%s: Session timeout occurred for inst %pK sess %x\n",
-			__func__, inst, inst->sess_id);
-
 	sq = &inst->session_queue;
 	spin_lock(&sq->lock);
 	s_state = (0xF0000000 & inst->session_error_code) >> 28;
 	s_ecode = (0x0FFF0000 & inst->session_error_code) >> 16;
-	spin_unlock(&sq->lock);
 	if (s_state == SESSION_ERROR && s_ecode == EVA_SYS_ERROR) {
+		spin_unlock(&sq->lock);
 		dprintk(CVP_ERR, "%s: Invalid session, error code %d\n", __func__, s_ecode);
 		cvp_put_inst(inst);
 		return;
 	}
+	if (s_state == SESSION_ERROR && s_ecode == EVA_SESSION_TIMEOUT) {
+		/*
+		 * Another thread (e.g. a concurrent fence thread) already
+		 * claimed and is handling this session's timeout. Avoid
+		 * duplicate debug dumps / recovery for the same event.
+		 */
+		spin_unlock(&sq->lock);
+		dprintk(CVP_WARN, "%s: timeout already being handled for sess %x\n",
+				__func__, inst->sess_id);
+		cvp_put_inst(inst);
+		return;
+	}
+	s_state = SESSION_ERROR;
+	s_ecode = EVA_SESSION_TIMEOUT;
+	if ((atomic_read(&cvp_error_count)) < MAX_CVP_ERROR_COUNT)
+		atomic_inc(&cvp_error_count);
+	spin_unlock(&sq->lock);
+
+	inst->session_error_code = (s_state << 28) | (s_ecode << 16) |
+				atomic_read(&cvp_error_count);
+
+	dprintk(CVP_ERR, "%s: Session timeout occurred for inst %pK sess %x\n",
+			__func__, inst, inst->sess_id);
+
 	curr_time = ktime_get();
 
 	hfi_device = ops_tbl->hfi_device_data;
@@ -942,16 +963,6 @@ void handle_session_timeout(struct msm_cvp_inst *inst, bool stop_required)
 		return;
 	}
 
-	spin_lock(&sq->lock);
-	s_state = SESSION_ERROR;
-	s_ecode = EVA_SESSION_TIMEOUT;
-	if ((atomic_read(&cvp_error_count)) < MAX_CVP_ERROR_COUNT)
-		atomic_inc(&cvp_error_count);
-
-	spin_unlock(&sq->lock);
-
-	inst->session_error_code = (s_state << 28) | (s_ecode << 16) |
-				atomic_read(&cvp_error_count);
 	cvp_print_inst(CVP_WARN, inst);
 #ifdef CVP_SW_DBG_BUF_ENABLED
 	if (msm_cvp_sw_dbg_buf_dump & BIT(0)) {
@@ -1031,7 +1042,7 @@ void handle_sys_error(enum hal_command_response cmd, void *data)
 	}
 
 	__print_sfr_msg(hfi_device);
-	call_hfi_op(ops_tbl, flush_debug_queue, ops_tbl->hfi_device_data);
+	call_hfi_op(ops_tbl, flush_debug_queue, ops_tbl->hfi_device_data, true);
 
 	if ((atomic_read(&cvp_error_count)) < MAX_CVP_ERROR_COUNT)
 		atomic_inc(&cvp_error_count);
@@ -1266,7 +1277,7 @@ static int msm_comm_session_abort(struct msm_cvp_inst *inst)
 	}
 
 	ops_tbl = inst->core->dev_ops;
-	print_hfi_queue_info(ops_tbl);
+	print_hfi_queue_info(ops_tbl, false);
 	if (1)
 		return 0;
 
@@ -1288,7 +1299,7 @@ static int msm_comm_session_abort(struct msm_cvp_inst *inst)
 	if (!rc) {
 		dprintk(CVP_ERR, "%s: inst %pK session %x abort timed out\n",
 				__func__, inst, inst->sess_id);
-		print_hfi_queue_info(ops_tbl);
+		print_hfi_queue_info(ops_tbl, true);
 		msm_cvp_comm_generate_sys_error(inst);
 		rc = -EBUSY;
 	} else {
@@ -1323,7 +1334,7 @@ int msm_cvp_comm_check_core_init(struct msm_cvp_core *core)
 				__func__, SYS_MSG_INDEX(HAL_SYS_INIT_DONE),
 				StringifyHalCommand(HAL_SYS_INIT_DONE));
 		ops_tbl = core->dev_ops;
-		print_hfi_queue_info(ops_tbl);
+		print_hfi_queue_info(ops_tbl, true);
 		rc = -EIO;
 		goto exit;
 	} else {
@@ -1864,14 +1875,23 @@ void msm_cvp_ssr_handler(struct work_struct *work)
 	ops_tbl = core->dev_ops;
 
 	if (core->ssr_type == SSR_SESSION_ABORT) {
-		struct msm_cvp_inst *inst = NULL, *s, *inst_temp;
+		struct msm_cvp_inst *inst = NULL, *inst_temp;
+		void *sess = NULL;
+		bool valid;
 
 		dprintk(CVP_ERR, "Session abort triggered\n");
 		mutex_lock(&core->lock);
 		list_for_each_entry_safe(inst, inst_temp, &core->instances, list) {
 			if (inst != NULL) {
-				s = cvp_get_inst_validate(core, inst);
-				if (!s) {
+				valid = false;
+				if (inst->session) {
+					sess = get_sess_from_idr(inst);
+					if (sess && sess == inst->session &&
+							!call_hfi_op(ops_tbl,
+								validate_session, sess, __func__))
+						valid = true;
+				}
+				if (!valid) {
 					dprintk(CVP_WARN, "%s: Session is not valid\n",
 						__func__);
 					continue;
@@ -1879,8 +1899,7 @@ void msm_cvp_ssr_handler(struct work_struct *work)
 				dprintk(CVP_WARN,
 					"Session to abort: inst %#x ref %x\n",
 					inst, kref_read(&inst->kref));
-				print_hfi_queue_info(ops_tbl);
-				cvp_put_inst(s);
+				print_hfi_queue_info(ops_tbl, true);
 			} else {
 				dprintk(CVP_WARN, "No active CVP session to abort\n");
 			}

@@ -170,7 +170,7 @@ static int cvp_wait_process_message(struct msm_cvp_inst *inst,
 			inst->sess_id, sq, &sq->wq);
 		if (inst && inst->core && inst->core->dev_ops &&
 				inst->state != MSM_CVP_CORE_INVALID)
-			print_hfi_queue_info(inst->core->dev_ops);
+			print_hfi_queue_info(inst->core->dev_ops, false);
 		rc = -ETIMEDOUT;
 		handle_session_timeout(inst, true);
 		goto exit;
@@ -1293,18 +1293,28 @@ int msm_cvp_session_start(struct msm_cvp_inst *inst,
 		return -EINVAL;
 	}
 
+	mutex_lock(&inst->lock);
+	if (inst->pd_exit) {
+		mutex_unlock(&inst->lock);
+		dprintk(CVP_ERR, "%s: inst %pK is exiting (PD kill), skip session start\n",
+			__func__, inst);
+		return -ECONNRESET;
+	}
+
 	sq = &inst->session_queue;
 	spin_lock(&sq->lock);
 	if (sq->msg_count) {
 		dprintk(CVP_ERR, "session start failed queue not empty%d\n",
 			sq->msg_count);
 		spin_unlock(&sq->lock);
+		mutex_unlock(&inst->lock);
 		rc = -EINVAL;
 		goto exit;
 	}
 	old_state = sq->state;
 	sq->state = QUEUE_START;
 	spin_unlock(&sq->lock);
+	mutex_unlock(&inst->lock);
 
 	ops_tbl = inst->core->dev_ops;
 	device = (struct iris_hfi_device *)ops_tbl->hfi_device_data;
@@ -1414,9 +1424,18 @@ int msm_cvp_session_flush_stop(struct msm_cvp_inst *inst)
 	}
 
 	/* Send SESSION_STOP command */
+	mutex_lock(&inst->lock);
+	if (!inst->session) {
+		mutex_unlock(&inst->lock);
+		dprintk(CVP_WARN, "%s: session already cleaned, session_id = %#x\n",
+				__func__, inst->sess_id);
+		rc = -EINVAL;
+		goto stop_thread;
+	}
 	ktid = atomic64_inc_return(&inst->core->kernel_trans_id);
 	ktid &= (FENCE_BIT - 1);
 	rc = call_hfi_op(ops_tbl, session_stop, (void *)inst->session, ktid);
+	mutex_unlock(&inst->lock);
 	if (rc) {
 		dprintk(CVP_WARN, "%s: session stop failed rc %d\n",
 				__func__, rc);
@@ -2623,6 +2642,14 @@ int msm_cvp_session_deinit(struct msm_cvp_inst *inst)
 	if (!session || session != inst->session)
 		return rc;
 
+	if (inst->state < MSM_CVP_OPEN_DONE) {
+		dprintk(CVP_ERR, "Instance is not in valid state to call close_done %d\n",
+				inst->state);
+		rc = msm_cvp_session_deinit_buffers(inst);
+		if (!rc)
+			rc = -EINVAL;
+		return rc;
+	}
 	rc = msm_cvp_comm_try_state(inst, MSM_CVP_CLOSE_DONE);
 	if (rc)
 		dprintk(CVP_ERR, "%s: close failed\n", __func__);

@@ -73,6 +73,7 @@ static void __check_tensilica_in_reset_hawi(struct iris_hfi_device *device)
 {
 	u32 xtss_reset_ro = 1;
 
+	xtss_reset_ro = __read_register(device, CVP_WRAPPER_XTSS_SW_RESET_RO);
 	dprintk(CVP_WARN, "tensilica xtss_reset_ro %#x\n", xtss_reset_ro);
 }
 
@@ -87,7 +88,7 @@ static void __deassert_xtensa(struct iris_hfi_device *device)
 
 static void eva_top_partial_reset_sequence(struct iris_hfi_device *device)
 {
-	u32 count = 0, max_count = 0;
+	u32 count = 0, max_count = 100;
 	u32 ack;
 
 	/* Step 2 - Select Top Partial Reset */
@@ -100,6 +101,7 @@ static void eva_top_partial_reset_sequence(struct iris_hfi_device *device)
 		ack = __read_register(device, CVP_NOC_RESET_ACK);
 		if (ack == 0x5A3F)
 			break;
+		usleep_range(50, 100);
 		count++;
 	}
 
@@ -123,6 +125,7 @@ static void eva_top_partial_reset_sequence(struct iris_hfi_device *device)
 		ack = __read_register(device, CVP_NOC_RESET_ACK);
 		if (ack == 0x0)
 			break;
+		usleep_range(50, 100);
 		count++;
 	}
 
@@ -1506,6 +1509,8 @@ static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 {
 	#ifndef USE_PRESIL42
 	u32 val = 0, config;
+	u32 count = 0, max_count = 10;
+	u32 lpi_status;
 	int rc = 0;
 
 	dprintk(CVP_ERR, "%s, Before Apps Core Control", __func__);
@@ -1616,6 +1621,48 @@ static void __dump_noc_regs_hawi(struct iris_hfi_device *device)
 	__write_register(device, CVP_WRAPPER_CVP_NOC_LPI_CONTROL, 0x0);
 	__write_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_CONTROL, 0x0);
 	__write_register(device, CVP_WRAPPER_CPU_NOC_LPI_CONTROL, 0x0);
+
+	/*
+	 * Writing 0x0 to LPI_CONTROL only requests NOC to exit low power
+	 * state; it takes some cycles for the fabric to actually respond.
+	 * Poll the matching LPI_STATUS before touching NOC space, otherwise
+	 * the very next NOC access below can race the exit and fault with
+	 * an async SError.
+	 */
+	count = 0;
+	while (count < max_count) {
+		lpi_status = __read_register(device, CVP_WRAPPER_CPU_NOC_LPI_STATUS);
+		if (!(lpi_status & 0x1) && !(lpi_status & BIT(1)))
+			break;
+		count++;
+	}
+	if (count == max_count)
+		dprintk(CVP_WARN, "%s, CPU_NOC still in LPI: lpi_status %x\n",
+			__func__, lpi_status);
+
+	count = 0;
+	if (!device->res->core_noc_cx_pd_disable) {
+		while (count < max_count) {
+			lpi_status = __read_register(device, CVP_WRAPPER_CVP_NOC_CX_LPI_STATUS);
+			if (!(lpi_status & 0x1) && !(lpi_status & BIT(1)))
+				break;
+			count++;
+		}
+	}
+	if (count == max_count)
+		dprintk(CVP_WARN, "%s, CVP_NOC_CX still in LPI: lpi_status %x\n",
+			__func__, lpi_status);
+
+	count = 0;
+	while (count < max_count) {
+		lpi_status = __read_register(device, CVP_WRAPPER_CVP_NOC_LPI_STATUS);
+		if (!(lpi_status & 0x1) && !(lpi_status & BIT(1)))
+			break;
+		count++;
+	}
+	if (count == max_count)
+		dprintk(CVP_WARN, "%s, CVP_NOC still in LPI: lpi_status %x\n",
+			__func__, lpi_status);
 
 	__deassert_xtensa(device);
 	dprintk(CVP_ERR, "%s, Tensilica deasserted", __func__);

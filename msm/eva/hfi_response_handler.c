@@ -571,6 +571,7 @@ static int hfi_process_session_cvp_msg(u32 device_id,
 	unsigned int session_id;
 	struct cvp_session_queue *sq;
 	struct msm_cvp_platform_data *pdata;
+	struct cvp_hfi_ops *ops_tbl;
 
 	if (!pkt) {
 		dprintk(CVP_ERR, "%s: invalid param\n", __func__);
@@ -589,6 +590,7 @@ static int hfi_process_session_cvp_msg(u32 device_id,
 	inst = cvp_get_inst_from_id(core, session_id);
 	dev = core->dev_ops->hfi_device_data;
 	pdata = core->platform_data;
+	ops_tbl = core->dev_ops;
 
 	if (!inst) {
 		dprintk(CVP_ERR, "%s: invalid session\n", __func__);
@@ -635,6 +637,7 @@ static int hfi_process_session_cvp_msg(u32 device_id,
 	if (get_msg_errorcode(pkt) == HFI_ERR_SESSION_HW_HANG_DETECTED) {
 		dprintk(CVP_ERR, "%s Hardware Hang Observed:\n", __func__);
 		cvp_clock_reg_print(dev);
+		print_hfi_queue_info(ops_tbl, true);
 		msm_cvp_bug_on(!msm_cvp_hw_hang_recovery, false);
 	}
 

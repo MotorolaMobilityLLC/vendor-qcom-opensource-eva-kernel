@@ -223,6 +223,7 @@ struct msm_cvp_inst *msm_cvp_open(int session_type, struct task_struct *task)
 	inst->clk_data.bitrate = 0;
 	inst->pm_qos_latency = core->resources.pm_qos.latency_us;
 	inst->is_daemon = false;
+	inst->pd_exit = false;
 
 	for (i = SESSION_MSG_INDEX(SESSION_MSG_START);
 		i <= SESSION_MSG_INDEX(SESSION_MSG_END); i++) {
@@ -500,7 +501,7 @@ int msm_cvp_close(void *instance)
 			goto exit;
 		}
 		if (inst->state == MSM_CVP_CORE_UNINIT)
-			return -EINVAL;
+			goto exit;
 	}
 
 	if (inst->session_type != MSM_CVP_BOOT) {
@@ -511,7 +512,13 @@ int msm_cvp_close(void *instance)
 				__func__, inst, inst->sess_id, rc);
 			return -EINVAL;
 		}
-		msm_cvp_session_deinit(inst);
+		rc = msm_cvp_session_deinit(inst);
+		if (rc) {
+			dprintk(CVP_ERR, "session_deinit failed for inst %pK with rc %d\n",
+					inst, rc);
+			rc = msm_cvp_deinit_core(inst);
+			goto exit;
+		}
 	}
 
 	rc = msm_cvp_comm_try_state(inst, MSM_CVP_CORE_UNINIT);
